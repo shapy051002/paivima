@@ -54,6 +54,7 @@ var btn_castle_k: Button
 var btn_castle_q: Button
 var btn_cancel: Button
 var btn_random: Button
+var btn_undo: Button
 var castle_row: HBoxContainer
 var tt_box: VBoxContainer
 var tt_label: Label
@@ -414,8 +415,11 @@ func _build_right_panel() -> Control:
 	btn_random.theme_type_variation = "GhostButton"
 	btn_random.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_random.tooltip_text = Loc.t("GAME_ACT_RANDOM_TIP")
-	if bool(App.settings.get("dev_tools", false)) and not Net.online:
-		v.add_child(tools_row)
+	btn_undo = _action_button(tools_row, Loc.t("GAME_ACT_UNDO"), _undo_move)
+	btn_undo.theme_type_variation = "GhostButton"
+	btn_undo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tools_row.visible = not Net.online
+	v.add_child(tools_row)
 
 	# collapsible move log (fills the remaining sidebar height while open)
 	log_panel = VBoxContainer.new()
@@ -1265,7 +1269,7 @@ func _apply_network_action(action: Dictionary, authoritative: bool) -> bool:
 
 
 func _random_move() -> void:
-	if mt.over or not mt.split_pending.is_empty():
+	if Net.online or mt.over or not mt.split_pending.is_empty():
 		return
 	var choices: Array = []
 	for g in mt.games:
@@ -1278,6 +1282,13 @@ func _random_move() -> void:
 		return
 	var pick: Array = choices[randi() % choices.size()]
 	mt.apply_move(pick[0], pick[1])
+
+
+func _undo_move() -> void:
+	if Net.online or mt.over or mt.undo_stack.is_empty():
+		return
+	_reset_state()
+	mt.undo()
 
 
 # ====================================================================== refresh
@@ -1425,6 +1436,7 @@ func _update_side() -> void:
 		btn_castle_q.visible = has_q
 		castle_row.visible = has_k or has_q
 	btn_random.disabled = mt.over or not mt.split_pending.is_empty()
+	btn_undo.disabled = mt.over or mt.undo_stack.is_empty() or not mt.split_pending.is_empty()
 	if mode == Mode.TT and not tt_list.is_empty():
 		tt_label.text = Loc.t("GAME_TT_LABEL", [tt_list[tt_idx], tt_idx + 1, tt_list.size()])
 	match mode:
