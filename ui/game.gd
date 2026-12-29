@@ -1,0 +1,1599 @@
+extends Control
+## The Paivima match screen (2D). All rules live in PVMatch / PVGame / PVBoard;
+## this script only turns clicks into actions and shows the state.
+
+enum Mode { IDLE, SELECTED, INTEL, TT, SPLIT1, SPLIT2, CROSS }
+
+const KIND_COLORS := {
+	"info": Color("#241c17"), "warn": Color("#4a3216"), "bad": Color("#5a1f2a"),
+	"rift": Color("#3a2350"), "good": Color("#1d4030"),
+}
+const RIGHT_W := 344.0              # sidebar ~27% of 1280; the rest of the screen is board area
+
+var mt: PVMatch
+var rules: PVRules
+
+var mode := Mode.IDLE
+var sel_game: PVGame = null
+var sel_sq := -1
+var sel_moves := PackedInt32Array()
+var cross_list: Array = []           # [[PVGame, square], ...]
+var tt_list := PackedInt32Array()
+var tt_idx := 0
+var split_cands := PackedInt32Array()
+var pending_promos := {}
+var resign_color := 0
+
+var _rows := {}                      # game uid -> Dictionary of nodes
+var _built_ids: Array = []
+var _was_check := {}
+var _log_sig := ""
+var _log_open := true
+var _clock_accum := 0.0
+var _toast_tween: Tween
+var _focus_squares: Dictionary = {}
+var _detail_uid := 1
+var _clock_cards := {}               # colour -> {card, label, note, style}
+var _last_board_count := -1
+var _board_view_built := false
+
+var board_viewport: BoardViewport
+var nav_row: HBoxContainer
+var nav_label: Label
+var btn_prev_board: Button
+var btn_next_board: Button
+var btn_flip: Button
+var log_btn: Button
+var sel_info: RichTextLabel
+var status_label: Label
+var illegal_label: Label
+var btn_tt: Button
+var btn_split: Button
+var btn_cross: Button
+var btn_castle_k: Button
+var btn_castle_q: Button
+var btn_cancel: Button
+var btn_random: Button
+var castle_row: HBoxContainer
+var tt_box: VBoxContainer
+var tt_label: Label
+var tt_slider: HSlider
+var log_panel: VBoxContainer
+var log_text_frame: PanelContainer
+var log_text: RichTextLabel
+var log_toggle_btn: Button
+var boards_status: VBoxContainer
+var alerts_label: Label
+var legend_trigger: Button
+var legend_popup: PanelContainer
+var toast_panel: PanelContainer
+var toast_label: Label
+var promo_menu: PopupMenu
+var draw_dialog: ConfirmationDialog
+var resign_dialog: ConfirmationDialog
+var split_dialog: ConfirmationDialog
+var result_dialog: AcceptDialog
+
+
+func _ready() -> void:
+	if not OS.has_feature("web") and not bool(App.settings.get("fullscreen", false)):
+		App.set_setting("fullscreen", true)
+	if not OS.has_feature("web"):
+		call_deferred("_ensure_game_fullscreen")
+	theme = UITheme.build()
+	rules = App.rules.clone()
+	mt = PVMatch.new(rules)
+	mt.changed.connect(_on_changed)
+	mt.rift_felt.connect(_on_rift)
+	mt.finished.connect(_on_finished)
+	if Net.online:
+		Net.action_requested.connect(_on_network_action_request)
+		Net.action_received.connect(_on_network_action_received)
+	_build_ui()
+	get_viewport().size_changed.connect(_on_viewport_resized)
+	_refresh()
+	_update_log()
+
+
+func _ensure_game_fullscreen() -> void:
+	if not OS.has_feature("web") and get_window().mode != Window.MODE_FULLSCREEN:
+		get_window().mode = Window.MODE_FULLSCREEN
+
+
+# ===================================================================== UI build
+func _build_ui() -> void:
+	add_child(UITheme.make_background())
+
+	var root := MarginContainer.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		root.add_theme_constant_override("margin_" + side, 10)
+	add_child(root)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	root.add_child(row)
+
+	# ---- left ~75%: zoomable, pannable stage; parallel boards form one touching strip
+	board_viewport = BoardViewport.new()
+	board_viewport.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	board_viewport.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	board_viewport.resized.connect(_on_board_area_resized)
+	board_viewport.square_clicked.connect(_on_square)
+	board_viewport.center_board_changed.connect(_on_view_center_changed)
+	row.add_child(board_viewport)
+
+	# ---- right: every piece of information, controls and the log
+	row.add_child(_build_right_panel())
+	_build_overlays()
+
+
+func _side_panel(style: StyleBoxFlat) -> Array:
+	## Returns [panel, vbox] for a scrollable side panel so content never clips on small screens.
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(0, 0)
+	panel.add_theme_stylebox_override("panel", style)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	UITheme.style_scrollbar(scroll.get_v_scroll_bar(), 7)
+	var inset := MarginContainer.new()
+	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inset.add_theme_constant_override("margin_left", 14)
+	inset.add_theme_constant_override("margin_right", 18)
+	inset.add_theme_constant_override("margin_top", 6)
+	inset.add_theme_constant_override("margin_bottom", 6)
+	scroll.add_child(inset)
+	var v := VBoxContainer.new()
+	inset.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 3)
+	inset.add_child(v)
+	return [panel, v]
+
+
+func _heading(parent: Control, text: String) -> Label:
+	# Compact gold section label: keeps the single sidebar short enough to fit on screen.
+	var l := Label.new()
+	l.text = text
+	l.theme_type_variation = "Caption"
+	l.add_theme_color_override("font_color", UITheme.ACCENT)
+	l.add_theme_font_size_override("font_size", 11)
+	parent.add_child(l)
+	return l
+
+
+func _action_button(parent: Control, text: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.theme_type_variation = "ActionButton"
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(action)
+	parent.add_child(b)
+	return b
+
+
+## Leaving mid-match forfeits; the Menu button refuses until the player resigns.
+func _on_menu_pressed() -> void:
+	if mt.over:
+		App.goto(App.MENU)
+	else:
+		_toast(Loc.t("TOAST_MENU_NEEDS_RESIGN"), "warn")
+
+
+func _build_clock_card(color: int) -> PanelContainer:
+	var card := PanelContainer.new()
+	var style := UITheme.box(UITheme.CARD, 8, Color("#33261d"), 1, 8, 0)
+	card.add_theme_stylebox_override("panel", style)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	card.add_child(h)
+	var sw := ColorRect.new()
+	sw.color = UITheme.MARBLE if color == PV.WHITE else UITheme.BROWN
+	sw.custom_minimum_size = Vector2(5, 22)
+	sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(sw)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", -6)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var name_l := Label.new()
+	name_l.text = PV.color_name(color)
+	name_l.theme_type_variation = "ValueLabel"
+	name_l.add_theme_font_size_override("font_size", 12)
+	v.add_child(name_l)
+	var note := Label.new()
+	note.theme_type_variation = "Muted"
+	note.add_theme_font_size_override("font_size", 10)
+	note.text = ""
+	v.add_child(note)
+	h.add_child(v)
+	var clk := Label.new()
+	clk.theme_type_variation = "ClockLabel"
+	clk.add_theme_font_size_override("font_size", 24)
+	clk.text = "10:00"
+	clk.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(clk)
+	_clock_cards[color] = {"card": card, "label": clk, "note": note, "style": style}
+	return card
+
+
+func _build_legend() -> Control:
+	# Two compact columns of swatch + label so the whole legend fits without scrolling.
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 5)
+	var items := [
+		[UITheme.HL_MOVE, "LEGEND_REACHABLE"],
+		[Color(1.0, 0.56, 0.6), "LEGEND_CAPTURE"],
+		[UITheme.HL_RIFT, "LEGEND_RIFT"],
+		[UITheme.HL_SELECT, "LEGEND_SELECTED"],
+		[UITheme.Y_DARK.darkened(0.66), "LEGEND_FOG"],
+		[UITheme.TEMPORAL, "LEGEND_TEMPORAL"],
+		[UITheme.SPATIAL, "LEGEND_SPATIAL"],
+		[UITheme.HL_FROZEN, "LEGEND_FROZEN"],
+		[UITheme.HL_LAST, "LEGEND_LAST"],
+	]
+	for it in items:
+		var cell := HBoxContainer.new()
+		cell.add_theme_constant_override("separation", 6)
+		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sw := ColorRect.new()
+		sw.color = it[0]
+		sw.custom_minimum_size = Vector2(11, 11)
+		sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cell.add_child(sw)
+		var l := Label.new()
+		l.text = Loc.t(it[1])
+		l.theme_type_variation = "Muted"
+		l.add_theme_font_size_override("font_size", 12)
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cell.add_child(l)
+		grid.add_child(cell)
+	return grid
+
+
+func _build_right_panel() -> Control:
+	var parts := _side_panel(UITheme.box(Color("#140f0d"), 14, UITheme.BORDER, 1, 0, 0))
+	var panel: PanelContainer = parts[0]
+	var v: VBoxContainer = parts[1]
+	panel.custom_minimum_size = Vector2(RIGHT_W, 0)
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+
+	# brand + legend hover trigger + guarded menu button
+	var brand_row := HBoxContainer.new()
+	brand_row.add_theme_constant_override("separation", 6)
+	v.add_child(brand_row)
+	var brand_box := VBoxContainer.new()
+	brand_box.add_theme_constant_override("separation", -10)
+	brand_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	brand_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	brand_row.add_child(brand_box)
+	var brand := Label.new()
+	brand.text = Loc.t("MENU_TITLE")
+	brand.theme_type_variation = "BrandLabel"
+	brand.add_theme_font_size_override("font_size", 28)
+	brand_box.add_child(brand)
+	var brand_sub := Label.new()
+	brand_sub.text = Loc.t("GAME_BRAND_SUB")
+	brand_sub.theme_type_variation = "Muted"
+	brand_sub.add_theme_font_size_override("font_size", 10)
+	brand_box.add_child(brand_sub)
+
+	legend_trigger = Button.new()
+	legend_trigger.text = Loc.t("GAME_LEGEND")
+	legend_trigger.theme_type_variation = "GhostButton"
+	legend_trigger.add_theme_font_size_override("font_size", 12)
+	legend_trigger.focus_mode = Control.FOCUS_NONE
+	legend_trigger.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	legend_trigger.tooltip_text = Loc.t("GAME_LEGEND_TIP")
+	legend_trigger.mouse_entered.connect(_show_legend_popup)
+	legend_trigger.mouse_exited.connect(_hide_legend_popup)
+	brand_row.add_child(legend_trigger)
+
+	var menu_btn := Button.new()
+	menu_btn.text = Loc.t("GAME_MENU")
+	menu_btn.theme_type_variation = "CompactButton"
+	menu_btn.focus_mode = Control.FOCUS_NONE
+	menu_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	menu_btn.tooltip_text = Loc.t("GAME_MENU_TIP")
+	menu_btn.pressed.connect(_on_menu_pressed)
+	brand_row.add_child(menu_btn)
+
+	v.add_child(_build_top_bar())
+
+	# pager for parallel boards (only visible after a spatial split)
+	nav_row = HBoxContainer.new()
+	nav_row.add_theme_constant_override("separation", 6)
+	nav_row.visible = false
+	btn_prev_board = _action_button(nav_row, Loc.t("GAME_PREV"), func() -> void: _page_board(-1))
+	btn_prev_board.theme_type_variation = "CompactButton"
+	btn_prev_board.tooltip_text = Loc.t("GAME_PREV_TIP")
+	nav_label = Label.new()
+	nav_label.theme_type_variation = "Muted"
+	nav_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nav_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nav_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	nav_row.add_child(nav_label)
+	btn_next_board = _action_button(nav_row, Loc.t("GAME_NEXT"), func() -> void: _page_board(1))
+	btn_next_board.theme_type_variation = "CompactButton"
+	btn_next_board.tooltip_text = Loc.t("GAME_NEXT_TIP")
+	v.add_child(nav_row)
+
+	# clocks (selected board)
+	_heading(v, Loc.t("GAME_H_CLOCKS"))
+	var clocks_box := VBoxContainer.new()
+	clocks_box.add_theme_constant_override("separation", 4)
+	v.add_child(clocks_box)
+	for c in 2:
+		clocks_box.add_child(_build_clock_card(c))
+
+	# selected board summary
+	_heading(v, Loc.t("GAME_H_BOARD"))
+	boards_status = VBoxContainer.new()
+	boards_status.add_theme_constant_override("separation", 4)
+	v.add_child(boards_status)
+
+	# alerts
+	_heading(v, Loc.t("GAME_H_ALERTS"))
+	alerts_label = Label.new()
+	alerts_label.theme_type_variation = "Muted"
+	alerts_label.add_theme_font_size_override("font_size", 13)
+	alerts_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(alerts_label)
+
+	# selection
+	_heading(v, Loc.t("GAME_H_SELECTION"))
+	sel_info = RichTextLabel.new()
+	sel_info.bbcode_enabled = true
+	sel_info.fit_content = true
+	sel_info.scroll_active = false
+	sel_info.add_theme_font_size_override("normal_font_size", 13)
+	sel_info.add_theme_font_size_override("bold_font_size", 14)
+	v.add_child(sel_info)
+
+	status_label = Label.new()
+	status_label.theme_type_variation = "Muted"
+	status_label.add_theme_font_size_override("font_size", 12)
+	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(status_label)
+
+	# actions
+	_heading(v, Loc.t("GAME_H_ACTIONS"))
+	btn_tt = _action_button(v, Loc.t("GAME_ACT_TT"), _on_tt_pressed)
+	btn_split = _action_button(v, Loc.t("GAME_ACT_SPLIT"), _on_split_pressed)
+	btn_cross = _action_button(v, Loc.t("GAME_ACT_CROSS"), _on_cross_pressed)
+
+	castle_row = HBoxContainer.new()
+	castle_row.add_theme_constant_override("separation", 6)
+	btn_castle_k = _action_button(castle_row, Loc.t("GAME_ACT_CASTLE_K"), func() -> void: _split_castle(PV.MF_CASTLE_K))
+	btn_castle_q = _action_button(castle_row, Loc.t("GAME_ACT_CASTLE_Q"), func() -> void: _split_castle(PV.MF_CASTLE_Q))
+	btn_castle_k.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_castle_q.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_child(castle_row)
+
+	tt_box = VBoxContainer.new()
+	tt_box.add_theme_constant_override("separation", 6)
+	tt_label = Label.new()
+	tt_label.theme_type_variation = "ValueLabel"
+	tt_box.add_child(tt_label)
+	tt_slider = HSlider.new()
+	tt_slider.step = 1
+	tt_slider.value_changed.connect(func(x: float) -> void:
+		tt_idx = int(x)
+		_refresh())
+	tt_box.add_child(tt_slider)
+	var steps := HBoxContainer.new()
+	steps.add_theme_constant_override("separation", 6)
+	var earlier := _action_button(steps, Loc.t("GAME_TT_EARLIER"), func() -> void: _tt_step(-1))
+	var later := _action_button(steps, Loc.t("GAME_TT_LATER"), func() -> void: _tt_step(1))
+	earlier.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	later.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tt_box.add_child(steps)
+	var confirm := _action_button(tt_box, Loc.t("GAME_TT_CONFIRM"), _on_tt_confirm)
+	confirm.theme_type_variation = "AccentButton"
+	v.add_child(tt_box)
+
+	btn_cancel = _action_button(v, Loc.t("GAME_ACT_CANCEL"), _cancel)
+
+	illegal_label = Label.new()
+	illegal_label.theme_type_variation = "Muted"
+	illegal_label.add_theme_font_size_override("font_size", 12)
+	illegal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(illegal_label)
+
+	var tools_row := HBoxContainer.new()
+	tools_row.add_theme_constant_override("separation", 6)
+	btn_random = _action_button(tools_row, Loc.t("GAME_ACT_RANDOM"), _random_move)
+	btn_random.theme_type_variation = "GhostButton"
+	btn_random.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_random.tooltip_text = Loc.t("GAME_ACT_RANDOM_TIP")
+	if bool(App.settings.get("dev_tools", false)) and not Net.online:
+		v.add_child(tools_row)
+
+	# collapsible move log (fills the remaining sidebar height while open)
+	log_panel = VBoxContainer.new()
+	log_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_panel.add_theme_constant_override("separation", 4)
+	var log_head := HBoxContainer.new()
+	log_head.add_theme_constant_override("separation", 6)
+	var log_title := _heading(log_head, Loc.t("GAME_H_LOG"))
+	log_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	log_toggle_btn = Button.new()
+	log_toggle_btn.theme_type_variation = "GhostButton"
+	log_toggle_btn.focus_mode = Control.FOCUS_NONE
+	log_toggle_btn.add_theme_font_size_override("font_size", 12)
+	log_toggle_btn.pressed.connect(_toggle_log_open)
+	log_head.add_child(log_toggle_btn)
+	log_panel.add_child(log_head)
+	log_text_frame = PanelContainer.new()
+	log_text_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_text_frame.add_theme_stylebox_override("panel", UITheme.box(Color("#0f0b0a"), 8, Color("#33261d"), 1, 8, 6))
+	log_text = RichTextLabel.new()
+	log_text.bbcode_enabled = false
+	log_text.scroll_following = true
+	log_text.custom_minimum_size = Vector2(0, 58)
+	log_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_text.add_theme_font_size_override("normal_font_size", 12)
+	log_text_frame.add_child(log_text)
+	log_panel.add_child(log_text_frame)
+	v.add_child(log_panel)
+	return panel
+
+
+func _build_top_bar() -> Control:
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 5)
+
+	# One global view orientation for every board; Flip view swaps White's and Black's side.
+	btn_flip = Button.new()
+	btn_flip.theme_type_variation = "CompactButton"
+	btn_flip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_flip.focus_mode = Control.FOCUS_NONE
+	btn_flip.text = Loc.t("GAME_FLIP_VIEW")
+	btn_flip.tooltip_text = Loc.t("GAME_FLIP_VIEW_TIP")
+	btn_flip.pressed.connect(_on_flip_view)
+	bar.add_child(btn_flip)
+	btn_flip.visible = not Net.online
+
+	log_btn = Button.new()
+	log_btn.theme_type_variation = "CompactButton"
+	log_btn.focus_mode = Control.FOCUS_NONE
+	log_btn.text = Loc.t("GAME_LOG")
+	log_btn.tooltip_text = Loc.t("GAME_LOG_TIP")
+	log_btn.toggle_mode = true
+	log_btn.set_pressed_no_signal(bool(App.settings["show_log"]))
+	log_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			_log_open = true
+		App.set_setting("show_log", on)
+		_update_log())
+	bar.add_child(log_btn)
+
+	var draw_btn := Button.new()
+	draw_btn.theme_type_variation = "CompactButton"
+	draw_btn.focus_mode = Control.FOCUS_NONE
+	draw_btn.text = Loc.t("GAME_DRAW")
+	draw_btn.pressed.connect(func() -> void:
+		if not mt.over:
+			draw_dialog.popup_centered())
+	bar.add_child(draw_btn)
+
+	var resign := MenuButton.new()
+	resign.theme_type_variation = "CompactButton"
+	resign.focus_mode = Control.FOCUS_NONE
+	resign.flat = false
+	resign.text = Loc.t("GAME_RESIGN")
+	if Net.online:
+		var own_resign_key := "GAME_RESIGN_WHITE" if Net.local_color == PV.WHITE else "GAME_RESIGN_BLACK"
+		resign.get_popup().add_item(Loc.t(own_resign_key), Net.local_color)
+	else:
+		resign.get_popup().add_item(Loc.t("GAME_RESIGN_WHITE"), 0)
+		resign.get_popup().add_item(Loc.t("GAME_RESIGN_BLACK"), 1)
+	resign.get_popup().id_pressed.connect(func(id: int) -> void:
+		if mt.over:
+			return
+		resign_color = id
+		resign_dialog.dialog_text = Loc.t("GAME_RESIGN_CONFIRM", [PV.color_name(id)])
+		resign_dialog.popup_centered())
+	bar.add_child(resign)
+	return bar
+
+
+func _build_overlays() -> void:
+	# toast: non-blocking message confined to the right-hand info column
+	var tm := MarginContainer.new()
+	tm.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tm.add_theme_constant_override("margin_top", 16)
+	tm.add_theme_constant_override("margin_right", 20)
+	add_child(tm)
+	var th := HBoxContainer.new()
+	th.alignment = BoxContainer.ALIGNMENT_END
+	th.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tm.add_child(th)
+	toast_panel = PanelContainer.new()
+	toast_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	toast_panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_panel.visible = false
+	th.add_child(toast_panel)
+	toast_label = Label.new()
+	toast_label.custom_minimum_size = Vector2(292, 0)
+	toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	toast_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_label.add_theme_font_size_override("font_size", 15)
+	toast_label.add_theme_font_override("font", UITheme.font_medium())
+	toast_panel.add_child(toast_label)
+
+	# legend key: only visible while the "Legend" trigger in the sidebar is hovered.
+	# Placed at the top-right of the board area, beside the sidebar, and ignores the mouse.
+	legend_popup = PanelContainer.new()
+	legend_popup.visible = false
+	legend_popup.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	legend_popup.custom_minimum_size = Vector2(300, 0)
+	var legend_style := UITheme.box(Color("#17120f"), 12, UITheme.BORDER_HI, 1, 14, 12)
+	legend_style.bg_color.a = 0.96
+	legend_style.shadow_color = Color(0, 0, 0, 0.5)
+	legend_style.shadow_size = 14
+	legend_popup.add_theme_stylebox_override("panel", legend_style)
+	var lv := VBoxContainer.new()
+	lv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lv.add_theme_constant_override("separation", 8)
+	legend_popup.add_child(lv)
+	var lh := Label.new()
+	lh.text = Loc.t("GAME_H_LEGEND")
+	lh.theme_type_variation = "Heading"
+	lh.add_theme_font_size_override("font_size", 15)
+	lh.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lv.add_child(lh)
+	lv.add_child(_build_legend())
+	add_child(legend_popup)
+
+	promo_menu = PopupMenu.new()
+	promo_menu.id_pressed.connect(_on_promo)
+	add_child(promo_menu)
+	draw_dialog = ConfirmationDialog.new()
+	draw_dialog.title = Loc.t("DIALOG_DRAW_TITLE")
+	draw_dialog.dialog_text = Loc.t("DIALOG_DRAW_TEXT")
+	draw_dialog.ok_button_text = Loc.t("DIALOG_DRAW_OK")
+	draw_dialog.confirmed.connect(func() -> void:
+		if Net.online:
+			_submit_network_action({"type": "draw"})
+		else:
+			mt.agree_draw())
+	add_child(draw_dialog)
+
+	resign_dialog = ConfirmationDialog.new()
+	resign_dialog.title = Loc.t("DIALOG_RESIGN_TITLE")
+	resign_dialog.ok_button_text = Loc.t("DIALOG_RESIGN_OK")
+	resign_dialog.confirmed.connect(func() -> void:
+		if Net.online:
+			_submit_network_action({"type": "resign"})
+		else:
+			mt.resign(resign_color))
+	add_child(resign_dialog)
+
+	split_dialog = ConfirmationDialog.new()
+	split_dialog.title = Loc.t("DIALOG_SPLIT_TITLE")
+	split_dialog.dialog_text = Loc.t("DIALOG_SPLIT_TEXT")
+	split_dialog.ok_button_text = Loc.t("DIALOG_SPLIT_OK")
+	split_dialog.confirmed.connect(_on_split_confirmed)
+	add_child(split_dialog)
+
+	result_dialog = AcceptDialog.new()
+	result_dialog.title = Loc.t("DIALOG_RESULT_TITLE")
+	result_dialog.ok_button_text = Loc.t("DIALOG_RESULT_VIEW")
+	if not Net.online:
+		result_dialog.add_button(Loc.t("DIALOG_RESULT_REMATCH"), true, "rematch")
+	result_dialog.add_button(Loc.t("DIALOG_RESULT_MENU"), true, "menu")
+	result_dialog.custom_action.connect(func(action: StringName) -> void:
+		if action == &"rematch":
+			App.goto(App.GAME)
+		elif action == &"menu":
+			if Net.online:
+				Net.stop()
+			App.goto(App.MENU))
+	add_child(result_dialog)
+
+
+## Places the hover legend beside the sidebar, over the top-right corner of the board area.
+func _show_legend_popup() -> void:
+	if legend_popup == null or board_viewport == null:
+		return
+	legend_popup.visible = true
+	legend_popup.reset_size()
+	var br := board_viewport.area_rect()
+	br.position += board_viewport.get_global_rect().position
+	var origin := get_global_rect().position
+	var px := maxf(br.position.x + 8.0, br.end.x - legend_popup.size.x - 12.0)
+	legend_popup.position = Vector2(px, br.position.y + 12.0) - origin
+
+
+func _hide_legend_popup() -> void:
+	if legend_popup != null:
+		legend_popup.visible = false
+
+
+func _toggle_log_open() -> void:
+	_log_open = not _log_open
+	_update_log()
+
+
+# ======================================================================= toasts
+func _toast(text: String, kind := "info") -> void:
+	toast_label.text = text
+	toast_panel.add_theme_stylebox_override("panel", UITheme.box(KIND_COLORS.get(kind, KIND_COLORS["info"]), 12, UITheme.BORDER_HI, 1, 18, 9))
+	toast_panel.modulate.a = 1.0
+	toast_panel.visible = true
+	if _toast_tween != null:
+		_toast_tween.kill()
+	_toast_tween = create_tween()
+	_toast_tween.tween_interval(2.8)
+	_toast_tween.tween_property(toast_panel, "modulate:a", 0.0, 0.4)
+	_toast_tween.tween_callback(func() -> void: toast_panel.visible = false)
+
+
+# ===== PART B =====
+
+# ====================================================================== layout helpers
+func _panel_min_size() -> Vector2:
+	var a := board_viewport.area_size() if board_viewport != null else Vector2.ZERO
+	if a.x < 8.0 or a.y < 8.0:
+		# Before the first layout pass: viewport minus the sidebar and margins.
+		a = Vector2(maxf(420.0, get_viewport_rect().size.x - RIGHT_W - 50.0), 280.0)
+	return Vector2(maxf(1.0, floorf(a.x)), maxf(1.0, floorf(a.y)))
+
+
+## Lays the boards out inside the stage: one board fills the stage; parallel boards become
+## compact touching columns (same cell size) laid side by side, so the h-file of one board
+## sits right next to the a-file of the next. `refit` resets zoom/pan to show the whole strip
+## (used for the first layout, stage resizes and whenever the board count changes).
+func _apply_panel_sizes(refit := false) -> void:
+	if board_viewport == null:
+		return
+	var area := board_viewport.area_size()
+	if area.x < 8.0 or area.y < 8.0:
+		return
+	var multi := mt.games.size() > 1
+	var cw := BoardView.compact_width_for(area.y, 0.0)
+	# A strip of parallel boards keeps one X/Y/Z badge column at its absolute left, in a
+	# gutter that belongs to the strip (not to a board): the first panel is that much wider.
+	var gutter := BoardView.STRIP_GUTTER if multi else 0.0
+	var content := Vector2(gutter + cw * float(mt.games.size()), area.y) if multi else area
+	for i in mt.games.size():
+		var g: PVGame = mt.games[i]
+		if not _rows.has(g.uid):
+			continue
+		var panel: PanelContainer = _rows[g.uid]["panel"]
+		var view: BoardView = _rows[g.uid]["view"]
+		var first := i == 0
+		var ms := Vector2(cw + (gutter if first else 0.0), area.y) if multi else area
+		if panel.custom_minimum_size != ms:
+			panel.custom_minimum_size = ms
+		var flag := Control.SIZE_SHRINK_BEGIN if multi else Control.SIZE_EXPAND_FILL
+		if panel.size_flags_horizontal != flag:
+			panel.size_flags_horizontal = flag
+		var sg := gutter if (multi and first) else 0.0
+		if not is_equal_approx(view.strip_gutter, sg):
+			view.strip_gutter = sg
+			view.queue_redraw()
+		if view.compact != multi:
+			view.compact = multi
+			view.queue_redraw()
+	board_viewport.set_content(content, refit, gutter)
+
+
+func _on_board_area_resized() -> void:
+	_apply_panel_sizes(true)
+	call_deferred("_update_board_nav")
+
+
+func _on_viewport_resized() -> void:
+	_apply_panel_sizes(true)
+	_update_board_nav()
+	if legend_popup != null and legend_popup.visible:
+		_show_legend_popup()
+
+
+# ------------------------------------------------------- branch navigation
+func _focus_index() -> int:
+	for i in mt.games.size():
+		if (mt.games[i] as PVGame).uid == _detail_uid:
+			return i
+	return 0
+
+
+func _page_board(dir: int) -> void:
+	if mt.games.size() <= 1:
+		return
+	var target := clampi(_focus_index() + dir, 0, mt.games.size() - 1)
+	_focus_board(target)
+
+
+## Makes board `idx` the focused one (sidebar summary/clocks/pager) and, when the strip is
+## wider than the stage at the current zoom, pans so that board is centred.
+func _focus_board(idx: int) -> void:
+	if mt.games.is_empty():
+		return
+	idx = clampi(idx, 0, mt.games.size() - 1)
+	var g: PVGame = mt.games[idx]
+	if _detail_uid != g.uid:
+		_detail_uid = g.uid
+		_update_board_summaries()
+		_update_clock_cards()
+	board_viewport.focus_index(idx)
+	_update_board_nav()
+
+
+## Panning or zooming the stage keeps the focused board - and so the sidebar summary and
+## alerts - on whichever board sits at the middle of the stage.
+func _on_view_center_changed(idx: int) -> void:
+	if mt == null or mt.games.size() <= 1:
+		return
+	idx = clampi(idx, 0, mt.games.size() - 1)
+	var g: PVGame = mt.games[idx]
+	if _detail_uid == g.uid:
+		return
+	_detail_uid = g.uid
+	_update_board_summaries()
+	_update_clock_cards()
+	_update_board_nav()
+
+
+func _update_board_nav() -> void:
+	if nav_row == null:
+		return
+	var n := mt.games.size()
+	nav_row.visible = n > 1
+	if n > 1:
+		var page := _focus_index()
+		nav_label.text = Loc.t("GAME_BOARD_OF", [page + 1, n])
+		btn_prev_board.disabled = page <= 0
+		btn_next_board.disabled = page >= n - 1
+		# The focused board (clicked, or chosen with Prev/Next) is the one the sidebar describes.
+		var shown: PVGame = mt.games[page]
+		if _detail_uid != shown.uid:
+			_detail_uid = shown.uid
+			_update_board_summaries()
+			_update_clock_cards()
+	# Alerts belong to the focused board too: keep them in sync whenever the focus moves.
+	_update_alerts()
+
+
+# ====================================================================== helpers
+## Single global view orientation (White's or Black's side) shared by every board. Fog,
+## hidden log entries, alerts and board flipping all follow it; Flip view swaps it.
+func _viewer() -> int:
+	if Net.online:
+		return Net.local_color
+	return PV.BLACK if String(App.settings.get("pov", "white")) == "black" else PV.WHITE
+
+
+func _on_flip_view() -> void:
+	if Net.online:
+		return
+	var next := "white" if _viewer() == PV.BLACK else "black"
+	App.set_setting("pov", next)
+	_refresh()
+	_update_log()
+
+
+func _first_active() -> PVGame:
+	for g in mt.games:
+		if g.status == PVGame.ACTIVE:
+			return g
+	return null
+
+
+func _view_of(g: PVGame) -> BoardView:
+	return _rows[g.uid]["view"]
+
+
+func _reset_state() -> void:
+	mode = Mode.IDLE
+	sel_game = null
+	sel_sq = -1
+	sel_moves = PackedInt32Array()
+	cross_list = []
+	tt_list = PackedInt32Array()
+	split_cands = PackedInt32Array()
+
+
+func _cancel() -> void:
+	if (mode == Mode.SPLIT1 or mode == Mode.SPLIT2) and not mt.split_pending.is_empty():
+		# The boards were already created: cancelling puts the single board back.
+		if Net.online:
+			_submit_network_action({"type": "cancel_split"})
+			return
+		if mt.cancel_split():
+			_reset_state()
+			_refresh()
+			_toast(Loc.t("TOAST_SPLIT_CANCELLED"), "info")
+		return
+	if mode == Mode.TT:
+		mode = Mode.SELECTED
+	elif mode == Mode.SELECTED or mode == Mode.INTEL:
+		_reset_state()
+	_refresh()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel"):
+		_cancel()
+
+
+# ================================================================ signal handlers
+func _on_changed() -> void:
+	_reset_state()
+	for g in mt.games:
+		var chk: bool = g.status == PVGame.ACTIVE and g.board.is_check(g.board.turn)
+		if chk and not _was_check.get(g.uid, false) and not mt.over:
+			_toast(Loc.t("TOAST_CHECK", [g.name, PV.color_name(g.board.turn)]), "warn")
+		_was_check[g.uid] = chk
+	_refresh()
+	_update_log()
+	# A pending split (boards created, still waiting for the Rook's move on each of them)
+	# always shows its prompt, including when a pending state is restored.
+	if not mt.over and not mt.split_pending.is_empty():
+		_resume_split_prompt()
+
+
+func _on_rift(game: PVGame, squares: PackedInt32Array, alerted: int) -> void:
+	if _viewer() != alerted:
+		return   # the alert is private to the player who feels it
+	var names: Array = []
+	for s in squares:
+		names.append(PV.sq_name(s))
+	_toast(Loc.t("TOAST_RIFT", [game.name, ", ".join(names)]), "rift")
+
+
+func _on_finished() -> void:
+	call_deferred("_show_result")
+
+
+func _show_result() -> void:
+	result_dialog.dialog_text = mt.result_text
+	result_dialog.popup_centered(Vector2i(460, 160))
+
+
+# ================================================================ click handling
+func _on_square(game: PVGame, sq: int) -> void:
+	if mt.over:
+		_toast(Loc.t("TOAST_MATCH_OVER"), "warn")
+		return
+	_detail_uid = game.uid
+	_focus_squares[game.uid] = sq
+	_update_board_nav()
+	if _rows.has(game.uid):
+		var row: Dictionary = _rows[game.uid]
+		_update_board_summary(game, row)
+		_update_clock_cards()
+		var view: BoardView = row["view"]
+		view.focused = sq
+		view.queue_redraw()
+	# Clicking the already-inspected enemy piece again puts the intel away.
+	if mode == Mode.INTEL and game == sel_game and sq == sel_sq:
+		_reset_state()
+		_refresh()
+		return
+	if mode == Mode.TT:
+		_toast(Loc.t("TOAST_CONFIRM_TT_FIRST"), "warn")
+		return
+	if mode == Mode.SPLIT1 or mode == Mode.SPLIT2:
+		_click_split(game, sq)
+		return
+
+	# 1) a piece is selected and the click is one of its destinations
+	if mode == Mode.SELECTED or mode == Mode.CROSS:
+		if game == sel_game:
+			var picks: Array = []
+			for m in sel_moves:
+				if PV.mv_to(m) == sq:
+					picks.append(m)
+			if picks.size() == 1:
+				_do_move(picks[0])
+				return
+			if picks.size() > 1:
+				_ask_promotion(picks)
+				return
+		elif mode == Mode.CROSS:
+			for t in cross_list:
+				if t[0] == game and t[1] == sq:
+					_do_cross(t[0], t[1])
+					return
+
+	# 2) otherwise it is a selection attempt
+	if not _view_of(game).sq_visible(sq):
+		_toast(Loc.t("TOAST_FOG_HIDDEN"), "info")
+		return
+	var p := game.board.cells[sq]
+	if p == 0:
+		if mode == Mode.SELECTED and game == sel_game:
+			_illegal_attempt(sel_game, sel_sq, sq)
+		else:
+			_toast(Loc.t("TOAST_EMPTY_SQUARE"), "info")
+		return
+	if game.status != PVGame.ACTIVE:
+		_toast(Loc.t("TOAST_FINISHED", [game.name, game.end_reason]), "warn")
+		return
+	var c := (p >> 3) & 1
+	if c == game.board.turn:
+		_select(game, sq)
+		return
+	if mode == Mode.SELECTED and game == sel_game:
+		_illegal_attempt(sel_game, sel_sq, sq)
+		return
+	# A visible enemy piece is never a "not your piece" error: show its intel instead.
+	_inspect(game, sq)
+
+
+func _illegal_attempt(game: PVGame, from: int, to: int) -> void:
+	_toast(game.board.explain_illegal(from, to), "bad")
+	if mt.register_illegal(game.board.turn):
+		return
+	_update_side()
+
+
+func _select(game: PVGame, sq: int) -> void:
+	# Clicking the already-selected square again puts the piece down.
+	if mode == Mode.SELECTED and sel_game == game and sel_sq == sq:
+		_reset_state()
+		_refresh()
+		return
+	sel_game = game
+	sel_sq = sq
+	sel_moves = game.legal_from(sq)
+	cross_list = []
+	mode = Mode.SELECTED
+	if sel_moves.is_empty() and mt.cross_targets(game, sq).is_empty():
+		var p := game.board.cells[sq]
+		if (p & PV.FROZEN_MASK) != 0:
+			_toast(Loc.t("TOAST_FROZEN_PIECE", [PV.type_name(p & 7)]), "warn")
+		elif game.board.is_check(game.board.turn):
+			_toast(Loc.t("TOAST_CHECK_CANT_RESOLVE"), "warn")
+		else:
+			_toast(Loc.t("TOAST_NO_MOVES"), "warn")
+	_refresh()
+
+
+## Enemy-piece intel: shows what a visible enemy piece is (square, name, temporal/spatial
+## status, frozen turns) in the Selection section instead of raising a toast.
+func _inspect(game: PVGame, sq: int) -> void:
+	sel_game = game
+	sel_sq = sq
+	sel_moves = PackedInt32Array()
+	cross_list = []
+	mode = Mode.INTEL
+	_refresh()
+
+
+func _do_move(m: int) -> void:
+	if Net.online:
+		_submit_network_action({"type": "move", "uid": sel_game.uid, "move": m})
+		return
+	var res := mt.apply_move(sel_game, m)
+	if not res["ok"]:
+		_toast(res["err"], "bad")
+
+
+func _do_cross(dst_game: PVGame, dst_sq: int) -> void:
+	if Net.online:
+		_submit_network_action({"type": "cross", "uid": sel_game.uid, "sq": sel_sq,
+			"dst_uid": dst_game.uid, "dst_sq": dst_sq})
+		return
+	var res := mt.apply_cross(sel_game, sel_sq, dst_game, dst_sq)
+	if not res["ok"]:
+		_toast(res["err"], "bad")
+
+
+func _ask_promotion(picks: Array) -> void:
+	pending_promos.clear()
+	promo_menu.clear()
+	for m in picks:
+		var t := PV.mv_promo(m)
+		pending_promos[t] = m
+		promo_menu.add_item(Loc.t("TOAST_PROMOTE", [PV.type_name(t)]), t)
+	promo_menu.popup_on_parent(Rect2i(Vector2i(get_global_mouse_position()), Vector2i(1, 1)))
+
+
+func _on_promo(id: int) -> void:
+	if pending_promos.has(id):
+		_do_move(pending_promos[id])
+
+
+# ----------------------------------------------------------------- time travel
+func _on_tt_pressed() -> void:
+	if sel_game == null or sel_sq < 0:
+		_toast(Loc.t("TOAST_SELECT_BQ"), "info")
+		return
+	var why := sel_game.time_travel_block(sel_sq)
+	if why != "":
+		_toast(why, "bad")
+		return
+	tt_list = sel_game.time_travel_targets(sel_sq)
+	tt_idx = tt_list.size() - 1
+	tt_slider.min_value = 0
+	tt_slider.max_value = maxi(0, tt_list.size() - 1)
+	tt_slider.set_value_no_signal(tt_idx)
+	tt_slider.editable = tt_list.size() > 1
+	mode = Mode.TT
+	_refresh()
+
+
+func _tt_step(d: int) -> void:
+	if tt_list.is_empty():
+		return
+	tt_idx = clampi(tt_idx + d, 0, tt_list.size() - 1)
+	tt_slider.set_value_no_signal(tt_idx)
+	_refresh()
+
+
+func _on_tt_confirm() -> void:
+	if mode != Mode.TT or tt_list.is_empty():
+		return
+	if Net.online:
+		_submit_network_action({"type": "time_travel", "uid": sel_game.uid, "sq": sel_sq, "target": tt_list[tt_idx]})
+		return
+	var res := mt.apply_time_travel(sel_game, sel_sq, tt_list[tt_idx])
+	if not res["ok"]:
+		_toast(res["err"], "bad")
+	else:
+		_toast(Loc.t("TOAST_TT_DONE", [res["target"]]), "good")
+
+
+# ---------------------------------------------------------------- spatial split
+## Spatial split, step 1: check the Rook has at least one legal split move, then ask for
+## confirmation before anything changes.
+func _on_split_pressed() -> void:
+	if sel_game == null or sel_sq < 0:
+		_toast(Loc.t("TOAST_SELECT_ROOK"), "info")
+		return
+	var why := mt.split_block_reason(sel_game, sel_sq)
+	if why != "":
+		_toast(why, "bad")
+		return
+	if mt.split_candidates(sel_game, sel_sq).is_empty():
+		_toast(Loc.t("SPLIT_BLOCK_NO_MOVES"), "bad")
+		return
+	split_dialog.popup_centered()
+
+
+## Step 2 (after confirmation): create both parallel boards first; only then does
+## _resume_split_prompt() ask for the Rook's destination on each board in turn.
+func _on_split_confirmed() -> void:
+	if sel_game == null or sel_sq < 0:
+		return
+	if Net.online:
+		_submit_network_action({"type": "split_begin", "uid": sel_game.uid, "sq": sel_sq})
+		return
+	var res := mt.begin_split(sel_game, sel_sq)
+	if not res.get("ok", false):
+		_toast(String(res.get("err", "")), "bad")
+		return
+	_resume_split_prompt()
+
+
+## Points the split prompt at the pending board that still needs its Rook move: the first
+## board (SPLIT1) while m1 is missing, then the forked board (SPLIT2) until m2 is chosen.
+func _resume_split_prompt() -> void:
+	if mt.split_pending.is_empty():
+		_reset_state()
+		_refresh()
+		return
+	var first: PVGame = mt.game_by_uid(int(mt.split_pending["uid"]))
+	var second: PVGame = mt.game_by_uid(int(mt.split_pending["fork_uid"]))
+	if first == null or second == null:
+		_reset_state()
+		_refresh()
+		return
+	var on_second: bool = int(mt.split_pending["m1"]) >= 0
+	_reset_state()
+	sel_game = second if on_second else first
+	sel_sq = int(mt.split_pending["sq"])
+	split_cands = mt.split_candidates(sel_game, sel_sq)
+	mode = Mode.SPLIT2 if on_second else Mode.SPLIT1
+	_refresh()
+
+
+func _click_split(game: PVGame, sq: int) -> void:
+	if mt.split_pending.is_empty():
+		return
+	if game != sel_game:
+		_toast(Loc.t("TOAST_SPLIT_PICK", [sel_game.name if sel_game != null else ""]), "warn")
+		return
+	var pick := -1
+	for m in split_cands:
+		if (PV.mv_flags(m) & (PV.MF_CASTLE_K | PV.MF_CASTLE_Q)) == 0 and PV.mv_to(m) == sq:
+			pick = m
+			break
+	if pick < 0:
+		_toast(game.board.explain_illegal(sel_sq, sq), "bad")
+		return
+	_split_choose(pick)
+
+
+func _split_castle(flag: int) -> void:
+	for m in split_cands:
+		if PV.mv_flags(m) & flag:
+			_split_choose(m)
+			return
+
+
+func _split_choose(m: int) -> void:
+	if sel_game == null or mt.split_pending.is_empty():
+		return
+	if Net.online:
+		_submit_network_action({"type": "split_move", "uid": sel_game.uid, "move": m})
+		return
+	var res := mt.apply_split_move(sel_game, m)
+	if not res.get("ok", false):
+		_toast(String(res.get("err", "")), "bad")
+		return
+	if bool(res.get("done", false)):
+		_reset_state()
+		_refresh()
+		_toast(Loc.t("TOAST_SPLIT_DONE"), "good")
+	else:
+		_resume_split_prompt()
+
+
+func _on_cross_pressed() -> void:
+	if sel_game == null or sel_sq < 0:
+		_toast(Loc.t("TOAST_SELECT_BQ"), "info")
+		return
+	var why := mt.cross_block_reason(sel_game, sel_sq)
+	if why != "":
+		_toast(why, "bad")
+	else:
+		cross_list = mt.cross_targets(sel_game, sel_sq)
+		mode = Mode.CROSS
+		_refresh()
+
+
+func _submit_network_action(action: Dictionary) -> void:
+	if not Net.online:
+		return
+	action["color"] = Net.local_color
+	Net.request_action(action)
+
+
+func _on_network_action_request(action: Dictionary) -> void:
+	var accepted := _apply_network_action(action, true)
+	if accepted:
+		Net.broadcast_action(action)
+
+
+func _on_network_action_received(action: Dictionary) -> void:
+	_apply_network_action(action, false)
+
+
+func _apply_network_action(action: Dictionary, authoritative: bool) -> bool:
+	var kind := String(action.get("type", ""))
+	var actor := int(action.get("color", -1))
+	var g: PVGame = mt.game_by_uid(int(action.get("uid", -1)))
+	var elapsed := float(action.get("elapsed", 0.0))
+	if authoritative and g != null:
+		elapsed = g.elapsed()
+		action["elapsed"] = elapsed
+	var res: Dictionary = {"ok": false}
+	match kind:
+		"move":
+			if g == null:
+				return false
+			var m := int(action.get("move", -1))
+			var from_sq := PV.mv_from(m)
+			if from_sq < 0 or from_sq >= PV.SQUARES or ((g.board.cells[from_sq] >> 3) & 1) != actor:
+				return false
+			res = mt.apply_move(g, m, elapsed)
+		"cross":
+			if g == null:
+				return false
+			var from_cross := int(action.get("sq", -1))
+			if from_cross < 0 or from_cross >= PV.SQUARES or ((g.board.cells[from_cross] >> 3) & 1) != actor:
+				return false
+			var dst_game := mt.game_by_uid(int(action.get("dst_uid", -1)))
+			if dst_game == null:
+				return false
+			res = mt.apply_cross(g, from_cross, dst_game, int(action.get("dst_sq", -1)), elapsed)
+		"time_travel":
+			if g == null:
+				return false
+			var tt_sq := int(action.get("sq", -1))
+			if tt_sq < 0 or tt_sq >= PV.SQUARES or ((g.board.cells[tt_sq] >> 3) & 1) != actor:
+				return false
+			res = mt.apply_time_travel(g, tt_sq, int(action.get("target", -1)), elapsed)
+		"split_begin":
+			if g == null:
+				return false
+			var split_sq := int(action.get("sq", -1))
+			if split_sq < 0 or split_sq >= PV.SQUARES or ((g.board.cells[split_sq] >> 3) & 1) != actor:
+				return false
+			res = mt.begin_split(g, split_sq)
+		"split_move":
+			if g == null:
+				return false
+			var split_from := int(mt.split_pending.get("sq", -1))
+			if split_from < 0 or ((g.board.cells[split_from] >> 3) & 1) != actor:
+				return false
+			res = mt.apply_split_move(g, int(action.get("move", -1)), elapsed)
+		"cancel_split":
+			if mt.split_pending.is_empty():
+				return false
+			var original: PVGame = mt.game_by_uid(int(mt.split_pending.get("uid", -1)))
+			var original_sq := int(mt.split_pending.get("sq", -1))
+			if original == null or original_sq < 0 or ((original.board.cells[original_sq] >> 3) & 1) != actor:
+				return false
+			res = {"ok": mt.cancel_split()}
+		"draw":
+			if mt.over:
+				return false
+			mt.agree_draw()
+			res = {"ok": true}
+		"resign":
+			if mt.over or actor not in [PV.WHITE, PV.BLACK]:
+				return false
+			mt.resign(actor)
+			res = {"ok": true}
+		"finish":
+			if authoritative or mt.over:
+				return false
+			mt._finish(int(action.get("winner", -1)), String(action.get("result", "Match ended.")))
+			mt.changed.emit()
+			return true
+		_:
+			return false
+	if not bool(res.get("ok", false)):
+		return false
+	if kind == "cancel_split":
+		_reset_state()
+		_refresh()
+	elif kind == "split_move" and bool(res.get("done", false)):
+		_reset_state()
+		_refresh()
+	elif kind == "time_travel":
+		_toast(Loc.t("TOAST_TT_DONE", [res.get("target", 0)]), "good")
+	elif kind == "split_move" and authoritative:
+		_resume_split_prompt()
+	return true
+
+
+func _random_move() -> void:
+	if mt.over or not mt.split_pending.is_empty():
+		return
+	var choices: Array = []
+	for g in mt.games:
+		if g.status != PVGame.ACTIVE:
+			continue
+		for m in g.board.legal_moves(g.board.turn):
+			choices.append([g, m])
+	if choices.is_empty():
+		_toast(Loc.t("TOAST_NO_LEGAL"), "warn")
+		return
+	var pick: Array = choices[randi() % choices.size()]
+	mt.apply_move(pick[0], pick[1])
+
+
+# ====================================================================== refresh
+func _sync_panels() -> void:
+	# Track the actual PVGame objects, not just their uids: undo rebuilds every game object
+	# with the same uids, so uid-only tracking left the boards bound to stale pre-undo games.
+	var ids: Array = []
+	for g in mt.games:
+		ids.append(g.get_instance_id())
+	if ids == _built_ids:
+		return
+	_built_ids = ids
+	var count := mt.games.size()
+	# Splitting (more boards) and undoing a split (fewer boards) reset the stage to the
+	# overview; undo of an ordinary move keeps the current zoom and pan.
+	var refit := not _board_view_built or count != _last_board_count
+	_last_board_count = count
+	_board_view_built = true
+	# Detach before freeing so games_box/boards_status only ever list the live panels.
+	for c in board_viewport.games_box.get_children():
+		board_viewport.games_box.remove_child(c)
+		c.queue_free()
+	for c in boards_status.get_children():
+		boards_status.remove_child(c)
+		c.queue_free()
+	_rows.clear()
+	for g in mt.games:
+		board_viewport.games_box.add_child(_make_game_panel(g))
+		var summary := RichTextLabel.new()
+		summary.bbcode_enabled = true
+		summary.fit_content = true
+		summary.scroll_active = false
+		summary.add_theme_font_size_override("normal_font_size", 12)
+		summary.add_theme_font_size_override("bold_font_size", 14)
+		boards_status.add_child(summary)
+		_rows[g.uid]["summary"] = summary
+	board_viewport.set_games(mt.games)
+	_apply_panel_sizes(refit)
+
+
+func _make_game_panel(g: PVGame) -> Control:
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = _panel_min_size()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Transparent: the three plane slabs in BoardView are the only board chrome.
+	panel.add_theme_stylebox_override("panel", UITheme.box(Color(0, 0, 0, 0), 0, Color(0, 0, 0, 0), 0, 0, 0))
+	# BoardViewport owns every pointer/touch gesture; the panels must not swallow them.
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var view := BoardView.new()
+	view.game = g
+	view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_child(view)
+	_rows[g.uid] = {"panel": panel, "view": view}
+	return panel
+
+
+func _targets_for(g: PVGame, view: BoardView) -> PackedByteArray:
+	var t := PackedByteArray()
+	var ordinary_mode := mode == Mode.SELECTED or mode == Mode.SPLIT1 or mode == Mode.SPLIT2
+	var has_cross_targets := false
+	if mode == Mode.CROSS:
+		for target in cross_list:
+			if target[0] == g:
+				has_cross_targets = true
+				break
+	if (g != sel_game and not has_cross_targets) or not (ordinary_mode or mode == Mode.CROSS):
+		return t
+	t.resize(PV.SQUARES)
+	if g == sel_game:
+		var list := split_cands if mode == Mode.SPLIT1 or mode == Mode.SPLIT2 else sel_moves
+		for m in list:
+			if (mode == Mode.SPLIT1 or mode == Mode.SPLIT2) and (PV.mv_flags(m) & (PV.MF_CASTLE_K | PV.MF_CASTLE_Q)) != 0:
+				continue
+			var to := PV.mv_to(m)
+			var cap := g.board.cells[to] != 0 or (PV.mv_flags(m) & PV.MF_EP) != 0
+			t[to] = 2 if (cap and view.sq_visible(to)) else 1
+	if mode == Mode.CROSS:
+		for target in cross_list:
+			if target[0] == g:
+				var cross_sq: int = target[1]
+				var capture := g.board.cells[cross_sq] != 0
+				t[cross_sq] = 2 if (capture and view.sq_visible(cross_sq)) else 1
+	return t
+
+
+## BBCode score difference, e.g. "Temporal even" or "Spatial +1 W".
+func _diff_bb(label_key: String, w: int, b: int) -> String:
+	var label := "[color=#b9a88f]%s[/color]" % Loc.t(label_key)
+	if w == b:
+		return Loc.t("GAME_DIFF_EVEN", [label])
+	return Loc.t("GAME_DIFF_EDGE", [label, absi(w - b), Loc.t("GAME_SIDE_W" if w > b else "GAME_SIDE_B")])
+
+
+func _refresh() -> void:
+	_sync_panels()
+	_update_board_nav()
+	var viewer := _viewer()
+	var preview: PVBoard = null
+	if mode == Mode.TT and sel_game != null and tt_idx < tt_list.size():
+		preview = sel_game.time_travel_preview(sel_sq, tt_list[tt_idx])
+	for g in mt.games:
+		var row: Dictionary = _rows[g.uid]
+		var view: BoardView = row["view"]
+		# One global orientation for every board (including parallel boards from a split):
+		# all boards flip together so cross-board adjacency always stays visually consistent.
+		view.viewer = viewer
+		view.flip = viewer == PV.BLACK
+		view.board_override = preview if (preview != null and g == sel_game) else null
+		view.selected = sel_sq if (g == sel_game and mode != Mode.IDLE) else -1
+		view.focused = int(_focus_squares.get(g.uid, -1))
+		view.rift = g.rift_squares if viewer == g.rift_alerted else PackedInt32Array()
+		view.refresh()   # computes fog first, then targets use it
+		view.targets = _targets_for(g, view)
+		view.queue_redraw()
+	_update_clocks()
+	_update_side()
+
+
+func _update_side() -> void:
+	_update_board_summaries()
+	_update_alerts()
+	var has_sel := sel_game != null and sel_sq >= 0
+	# The three action buttons only make sense before an action is chosen; while picking
+	# a time-travel target or a split destination they are hidden so the controls for
+	# that choice stay in view without scrolling the sidebar.
+	var pick_mode := mode == Mode.TT or mode == Mode.SPLIT1 or mode == Mode.SPLIT2
+	btn_tt.visible = not pick_mode
+	btn_split.visible = not pick_mode
+	btn_cross.visible = not pick_mode
+	btn_tt.disabled = not has_sel or mode != Mode.SELECTED
+	btn_split.disabled = not has_sel or mode != Mode.SELECTED
+	btn_cross.disabled = not has_sel or mode != Mode.SELECTED
+	btn_cancel.visible = mode != Mode.IDLE
+	tt_box.visible = mode == Mode.TT
+	castle_row.visible = mode == Mode.SPLIT1 or mode == Mode.SPLIT2
+	if castle_row.visible:
+		var has_k := false
+		var has_q := false
+		for m in split_cands:
+			has_k = has_k or (PV.mv_flags(m) & PV.MF_CASTLE_K) != 0
+			has_q = has_q or (PV.mv_flags(m) & PV.MF_CASTLE_Q) != 0
+		btn_castle_k.visible = has_k
+		btn_castle_q.visible = has_q
+		castle_row.visible = has_k or has_q
+	btn_random.disabled = mt.over or not mt.split_pending.is_empty()
+	if mode == Mode.TT and not tt_list.is_empty():
+		tt_label.text = Loc.t("GAME_TT_LABEL", [tt_list[tt_idx], tt_idx + 1, tt_list.size()])
+	match mode:
+		Mode.IDLE:
+			status_label.text = ""   # no idle hint text: keeps the sidebar quiet until a piece is selected
+		Mode.SELECTED:
+			status_label.text = Loc.t("GAME_STATUS_SELECTED")
+		Mode.CROSS:
+			status_label.text = Loc.t("GAME_STATUS_CROSS")
+		Mode.INTEL:
+			status_label.text = Loc.t("GAME_STATUS_INTEL")
+		Mode.TT:
+			status_label.text = Loc.t("GAME_STATUS_TT", [tt_list[tt_idx] if not tt_list.is_empty() else 0])
+		Mode.SPLIT1:
+			status_label.text = Loc.t("GAME_STATUS_SPLIT1", [sel_game.name if sel_game != null else ""])
+		Mode.SPLIT2:
+			status_label.text = Loc.t("GAME_STATUS_SPLIT2", [sel_game.name if sel_game != null else ""])
+	illegal_label.visible = rules.max_illegal_attempts > 0
+	if rules.max_illegal_attempts > 0:
+		illegal_label.text = Loc.t("GAME_ILLEGAL_COUNTER", [
+			mt.illegal_attempts[0], rules.max_illegal_attempts, mt.illegal_attempts[1], rules.max_illegal_attempts])
+	else:
+		illegal_label.text = ""
+	_update_selection_info()
+
+
+func _update_selection_info() -> void:
+	if sel_game == null or sel_sq < 0:
+		sel_info.text = ""   # nothing selected: leave the Selection section blank
+		return
+	var p := sel_game.board.cells[sel_sq]
+	var t := p & 7
+	var lines := PackedStringArray()
+	lines.append(Loc.t("GAME_SEL_TITLE", [PV.color_name((p >> 3) & 1), PV.type_name(t), sel_game.name, PV.sq_name(sel_sq)]))
+	if mode == Mode.INTEL:
+		# Enemy piece intel: square/name in the title, then powers and freeze state.
+		if t == PV.BISHOP or t == PV.QUEEN:
+			lines.append(Loc.t("GAME_SEL_TEMPORAL", [Loc.t("GAME_SEL_YES") if (p & PV.F_TT) != 0 else Loc.t("GAME_SEL_USED")]))
+		if t == PV.ROOK or t == PV.QUEEN:
+			lines.append(Loc.t("GAME_SEL_SPATIAL", [Loc.t("GAME_SEL_YES") if (p & PV.F_SP) != 0 else Loc.t("GAME_SEL_USED")]))
+		if (p & PV.FROZEN_MASK) != 0:
+			lines.append(Loc.t("GAME_SEL_FROZEN", [PV.frozen_turns(p)]))
+		sel_info.text = "\n".join(lines)
+		return
+	var move_count := split_cands.size() if (mode == Mode.SPLIT1 or mode == Mode.SPLIT2) else sel_moves.size()
+	lines.append(Loc.t("GAME_SEL_MOVES", [move_count]))
+	if t == PV.BISHOP or t == PV.QUEEN:
+		lines.append(Loc.t("GAME_SEL_TEMPORAL", [Loc.t("GAME_SEL_YES") if (p & PV.F_TT) != 0 else Loc.t("GAME_SEL_USED")]))
+	if t == PV.ROOK or t == PV.QUEEN:
+		lines.append(Loc.t("GAME_SEL_SPATIAL", [Loc.t("GAME_SEL_YES") if (p & PV.F_SP) != 0 else Loc.t("GAME_SEL_USED")]))
+		if not cross_list.is_empty():
+			lines.append(Loc.t("GAME_SEL_CROSS", [cross_list.size()]))
+	if (p & PV.FROZEN_MASK) != 0:
+		lines.append(Loc.t("GAME_SEL_FROZEN", [PV.frozen_turns(p)]))
+	sel_info.text = "\n".join(lines)
+
+
+func _update_clocks() -> void:
+	_update_board_summaries()
+	_update_alerts()
+	_update_clock_cards()
+
+
+func _update_clock_cards() -> void:
+	if _clock_cards.is_empty():
+		return
+	var g: PVGame = mt.game_by_uid(_detail_uid)
+	for c in 2:
+		var info: Dictionary = _clock_cards[c]
+		var lbl: Label = info["label"]
+		var note: Label = info["note"]
+		var style: StyleBoxFlat = info["style"]
+		if g == null:
+			lbl.text = "--:--"
+			note.text = ""
+			continue
+		var active: bool = g.status == PVGame.ACTIVE and g.board.turn == c
+		lbl.text = PVMatch.fmt_time(g.remaining(c))
+		if active:
+			note.text = Loc.t("GAME_TURN_WHITE" if c == PV.WHITE else "GAME_TURN_BLACK")
+			style.bg_color = Color("#2b2019")
+			style.border_color = UITheme.ACCENT
+			style.set_border_width_all(2)
+		else:
+			note.text = "" if g.status == PVGame.ACTIVE else g.end_reason
+			style.bg_color = UITheme.CARD
+			style.border_color = Color("#33261d")
+			style.set_border_width_all(1)
+
+
+func _update_board_summaries() -> void:
+	if mt.game_by_uid(_detail_uid) == null and not mt.games.is_empty():
+		_detail_uid = (mt.games[0] as PVGame).uid
+	for g in mt.games:
+		if _rows.has(g.uid):
+			var summary: RichTextLabel = _rows[g.uid]["summary"]
+			summary.visible = g.uid == _detail_uid
+			if summary.visible:
+				_update_board_summary(g, _rows[g.uid])
+
+
+func _update_board_summary(g: PVGame, row: Dictionary) -> void:
+	var summary: RichTextLabel = row["summary"]
+	var turn_text: String = Loc.t("GAME_TURN_WHITE") if g.board.turn == PV.WHITE else Loc.t("GAME_TURN_BLACK")
+	if g.status != PVGame.ACTIVE:
+		turn_text = g.end_reason
+	var focus_sq := int(_focus_squares.get(g.uid, -1))
+	var focus_text: String = PV.sq_name(focus_sq) if focus_sq >= 0 else Loc.t("GAME_FOCUS_NONE")
+	var line1 := "[color=#f2e7d5][b]%s[/b][/color]   [color=#e6b876]%s[/color]" % [g.name, g.chain()]
+	var line2 := "[color=#f2e7d5]%s[/color]   [color=#b9a88f]%s[/color]" % [turn_text, Loc.t("GAME_SUMMARY_FOCUS", [focus_text])]
+	var line3 := "%s   ·   %s" % [
+		_diff_bb("GAME_SCORE_TEMPORAL", g.board.temporal_score(PV.WHITE), g.board.temporal_score(PV.BLACK)),
+		_diff_bb("GAME_SCORE_SPATIAL", g.board.spatial_score(PV.WHITE), g.board.spatial_score(PV.BLACK))]
+	summary.text = "\n".join(PackedStringArray([line1, line2, line3]))
+
+
+## Alerts describe the focused board only (the one clicked, paged to, or centred while
+## panning/zooming): check and rift alerts of other boards stay hidden until that board is
+## focused. No alerts on the focused board = the section stays blank.
+func _update_alerts() -> void:
+	if alerts_label == null:
+		return
+	var lines := PackedStringArray()
+	var g: PVGame = mt.game_by_uid(_detail_uid)
+	if g != null:
+		if g.status == PVGame.ACTIVE and g.board.is_check(g.board.turn):
+			var king_sq: int = g.board.king_square(g.board.turn)
+			lines.append(Loc.t("ALERT_CHECK", [g.name, PV.color_name(g.board.turn), PV.sq_name(king_sq)]))
+		if not g.rift_squares.is_empty() and _viewer() == g.rift_alerted:
+			var squares := PackedStringArray()
+			for sq in g.rift_squares:
+				squares.append(PV.sq_name(sq))
+			lines.append(Loc.t("ALERT_RIFT", [", ".join(squares)]))
+	alerts_label.text = "\n".join(lines)
+
+
+func _update_log() -> void:
+	var show := bool(App.settings.get("show_log", true)) and (not Net.online or mt.over)
+	log_panel.visible = show
+	log_btn.visible = not Net.online or mt.over
+	log_btn.set_pressed_no_signal(show)
+	log_toggle_btn.text = Loc.t("GAME_LOG_COLLAPSE" if _log_open else "GAME_LOG_EXPAND")
+	log_text_frame.visible = _log_open
+	log_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL if _log_open else Control.SIZE_SHRINK_END
+	if not show:
+		return
+	var viewer := _viewer()
+	var sig := "%d:%d" % [mt.log_entries.size(), viewer]
+	if sig == _log_sig:
+		return
+	_log_sig = sig
+	var lines := PackedStringArray()
+	for i in range(maxi(0, mt.log_entries.size() - 300), mt.log_entries.size()):
+		var e: Dictionary = mt.log_entries[i]
+		var see: Array = e["vis"]
+		if see[viewer]:
+			lines.append(e["text"])
+		else:
+			lines.append(e["hidden"])
+	log_text.text = "\n".join(lines) if not lines.is_empty() else Loc.t("LOG_EMPTY")
+
+
+func _process(delta: float) -> void:
+	_clock_accum += delta
+	if _clock_accum >= 0.1:
+		_clock_accum = 0.0
+		if not Net.online or Net.is_host:
+			var was_over := mt.over
+			mt.check_timeouts()
+			if Net.online and Net.is_host and not was_over and mt.over:
+				Net.broadcast_action({"type": "finish", "winner": mt.winner, "result": mt.result_text})
+		_update_clocks()

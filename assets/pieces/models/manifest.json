@@ -1,0 +1,370 @@
+{
+  "columns": {
+    "c0": {
+      "model": "pawn",
+      "description": "Pawn (pyada): shield + sword (brown) / spear (marble)"
+    },
+    "c1": {
+      "model": "knight",
+      "description": "Knight (ashva): rearing horse with rider"
+    },
+    "c2": {
+      "model": "bishop_temporal",
+      "description": "Bishop (hasti) with temporal orb lit"
+    },
+    "c3": {
+      "model": "bishop",
+      "description": "Bishop (hasti) with temporal orb spent (base colour)"
+    },
+    "c4": {
+      "model": "rook_spatial",
+      "description": "Rook (rokh / ratha) with spatial orb lit"
+    },
+    "c5": {
+      "model": "rook",
+      "description": "Rook (rokh / ratha) with spatial orb spent (base colour)"
+    },
+    "c6": {
+      "model": "queen_both",
+      "description": "Queen (rani / mantri) with temporal + spatial gems lit"
+    },
+    "c7": {
+      "model": "queen_temporal",
+      "description": "Queen (rani / mantri) with temporal gem lit only"
+    },
+    "c8": {
+      "model": "queen_spatial",
+      "description": "Queen (rani / mantri) with spatial gem lit only"
+    },
+    "c9": {
+      "model": "queen",
+      "description": "Queen (rani / mantri) with both gems spent"
+    },
+    "c10": {
+      "model": "king",
+      "description": "King (raja): mukut / turban with cross finial"
+    }
+  },
+  "rows": {
+    "r0": "black, seen from the owning player's side (back)",
+    "r1": "black, seen from the opponent's side (front)",
+    "r2": "white, seen from the owning player's side (back)",
+    "r3": "white, seen from the opponent's side (front)"
+  },
+  "models": {
+    "black": {
+      "pawn": {
+        "triangles": 1128,
+        "min": [
+          -0.4367,
+          0.0,
+          -0.275
+        ],
+        "max": [
+          0.3262,
+          1.015,
+          0.275
+        ],
+        "file": "res://assets/pieces/models/black/pawn.glb"
+      },
+      "knight": {
+        "triangles": 3412,
+        "min": [
+          -0.4888,
+          -0.014,
+          -0.3114
+        ],
+        "max": [
+          0.4695,
+          1.3056,
+          0.2627
+        ],
+        "file": "res://assets/pieces/models/black/knight.glb"
+      },
+      "bishop_temporal": {
+        "triangles": 2374,
+        "min": [
+          -0.4838,
+          0.0,
+          -0.2514
+        ],
+        "max": [
+          0.8387,
+          1.507,
+          0.2514
+        ],
+        "file": "res://assets/pieces/models/black/bishop_temporal.glb"
+      },
+      "bishop": {
+        "triangles": 2374,
+        "min": [
+          -0.4838,
+          0.0,
+          -0.2514
+        ],
+        "max": [
+          0.8387,
+          1.507,
+          0.2514
+        ],
+        "file": "res://assets/pieces/models/black/bishop.glb"
+      },
+      "rook_spatial": {
+        "triangles": 3352,
+        "min": [
+          -0.383,
+          -0.011,
+          -0.3217
+        ],
+        "max": [
+          0.8938,
+          1.441,
+          0.3217
+        ],
+        "file": "res://assets/pieces/models/black/rook_spatial.glb"
+      },
+      "rook": {
+        "triangles": 3352,
+        "min": [
+          -0.383,
+          -0.011,
+          -0.3217
+        ],
+        "max": [
+          0.8938,
+          1.441,
+          0.3217
+        ],
+        "file": "res://assets/pieces/models/black/rook.glb"
+      },
+      "queen_both": {
+        "triangles": 2580,
+        "min": [
+          -0.3089,
+          0.0,
+          -0.3335
+        ],
+        "max": [
+          0.306,
+          1.6082,
+          0.4367
+        ],
+        "file": "res://assets/pieces/models/black/queen_both.glb"
+      },
+      "queen_temporal": {
+        "triangles": 2580,
+        "min": [
+          -0.3089,
+          0.0,
+          -0.3335
+        ],
+        "max": [
+          0.306,
+          1.6082,
+          0.4367
+        ],
+        "file": "res://assets/pieces/models/black/queen_temporal.glb"
+      },
+      "queen_spatial": {
+        "triangles": 2580,
+        "min": [
+          -0.3089,
+          0.0,
+          -0.3335
+        ],
+        "max": [
+          0.306,
+          1.6082,
+          0.4367
+        ],
+        "file": "res://assets/pieces/models/black/queen_spatial.glb"
+      },
+      "queen": {
+        "triangles": 2580,
+        "min": [
+          -0.3089,
+          0.0,
+          -0.3335
+        ],
+        "max": [
+          0.306,
+          1.6082,
+          0.4367
+        ],
+        "file": "res://assets/pieces/models/black/queen.glb"
+      },
+      "king": {
+        "triangles": 2892,
+        "min": [
+          -0.3187,
+          0.0,
+          -0.3159
+        ],
+        "max": [
+          0.3114,
+          1.7352,
+          0.4054
+        ],
+        "file": "res://assets/pieces/models/black/king.glb"
+      }
+    },
+    "white": {
+      "pawn": {
+        "triangles": 1104,
+        "min": [
+          -0.4367,
+          0.0,
+          -0.275
+        ],
+        "max": [
+          0.306,
+          1.075,
+          0.275
+        ],
+        "file": "res://assets/pieces/models/white/pawn.glb"
+      },
+      "knight": {
+        "triangles": 3472,
+        "min": [
+          -0.4888,
+          -0.014,
+          -0.3114
+        ],
+        "max": [
+          0.4695,
+          1.3656,
+          0.3008
+        ],
+        "file": "res://assets/pieces/models/white/knight.glb"
+      },
+      "bishop_temporal": {
+        "triangles": 2242,
+        "min": [
+          -0.4838,
+          0.0,
+          -0.2608
+        ],
+        "max": [
+          0.856,
+          1.507,
+          0.2608
+        ],
+        "file": "res://assets/pieces/models/white/bishop_temporal.glb"
+      },
+      "bishop": {
+        "triangles": 2242,
+        "min": [
+          -0.4838,
+          0.0,
+          -0.2608
+        ],
+        "max": [
+          0.856,
+          1.507,
+          0.2608
+        ],
+        "file": "res://assets/pieces/models/white/bishop.glb"
+      },
+      "rook_spatial": {
+        "triangles": 3352,
+        "min": [
+          -0.383,
+          -0.011,
+          -0.3217
+        ],
+        "max": [
+          0.8938,
+          1.441,
+          0.3217
+        ],
+        "file": "res://assets/pieces/models/white/rook_spatial.glb"
+      },
+      "rook": {
+        "triangles": 3352,
+        "min": [
+          -0.383,
+          -0.011,
+          -0.3217
+        ],
+        "max": [
+          0.8938,
+          1.441,
+          0.3217
+        ],
+        "file": "res://assets/pieces/models/white/rook.glb"
+      },
+      "queen_both": {
+        "triangles": 1914,
+        "min": [
+          -0.399,
+          0.009,
+          -0.3511
+        ],
+        "max": [
+          0.399,
+          1.5882,
+          0.3511
+        ],
+        "file": "res://assets/pieces/models/white/queen_both.glb"
+      },
+      "queen_temporal": {
+        "triangles": 1914,
+        "min": [
+          -0.399,
+          0.009,
+          -0.3511
+        ],
+        "max": [
+          0.399,
+          1.5882,
+          0.3511
+        ],
+        "file": "res://assets/pieces/models/white/queen_temporal.glb"
+      },
+      "queen_spatial": {
+        "triangles": 1914,
+        "min": [
+          -0.399,
+          0.009,
+          -0.3511
+        ],
+        "max": [
+          0.399,
+          1.5882,
+          0.3511
+        ],
+        "file": "res://assets/pieces/models/white/queen_spatial.glb"
+      },
+      "queen": {
+        "triangles": 1914,
+        "min": [
+          -0.399,
+          0.009,
+          -0.3511
+        ],
+        "max": [
+          0.399,
+          1.5882,
+          0.3511
+        ],
+        "file": "res://assets/pieces/models/white/queen.glb"
+      },
+      "king": {
+        "triangles": 2576,
+        "min": [
+          -0.5589,
+          0.0,
+          -0.285
+        ],
+        "max": [
+          0.3421,
+          1.5222,
+          0.4606
+        ],
+        "file": "res://assets/pieces/models/white/king.glb"
+      }
+    }
+  },
+  "generator": "tools/build_piece_models.py",
+  "units": "1 unit = one chess square; +Y up; +Z is the piece's front"
+}

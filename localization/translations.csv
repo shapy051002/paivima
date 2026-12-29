@@ -1,0 +1,303 @@
+﻿keys,en
+COLOR_WHITE,White
+COLOR_BLACK,Black
+PIECE_PAWN,Pawn
+PIECE_KNIGHT,Knight
+PIECE_BISHOP,Bishop
+PIECE_ROOK,Rook
+PIECE_QUEEN,Queen
+PIECE_KING,King
+ERR_NO_PIECE,There is no piece on that square.
+ERR_FROZEN,This %s is frozen after time travelling and cannot move this turn.
+ERR_OWN_PIECE,That square is occupied by your own piece.
+ERR_XZ_JUMP,Only Knights can jump between the X and Z pockets.
+ERR_STUCK_ENEMY_POCKET,This piece is stuck in the enemy pocket — only Knights can leave it.
+ERR_KING_IN_CHECK,Your king is in check — that move does not resolve it.
+ERR_EXPOSE_KING,That move would leave your king in check.
+ERR_CASTLE_OUT_OF_CHECK,You cannot castle out of check.
+ERR_CASTLE_PATH,"You cannot castle that way (pieces in the way, a piece has moved, or you would pass through check)."
+ERR_CANT_MOVE,A %s cannot move there.
+ERR_PAWN_ENEMY_FOG,A pawn in the enemy pocket can only capture diagonally on a square it can see.
+GAME_BOARD_FINISHED,This board is already finished.
+GAME_NOT_PIECE_TURN,It is not that piece's turn.
+GAME_ILLEGAL_MOVE,Illegal move.
+REASON_KING_CAPTURED,%s's king was captured
+REASON_CHECKMATE,Checkmate — %s is mated
+REASON_STALEMATE,Stalemate
+REASON_75MOVE,75-move rule
+REASON_REPETITION,Fivefold repetition
+REASON_MATERIAL,Insufficient material
+TT_BLOCK_NOT_TURN,It is %s's turn on this board.
+TT_BLOCK_ONLY_BQ,Only Bishops and Queens can time travel.
+TT_BLOCK_ONLY_Y,"Time travel only works from the neutral Y plane, not from a pocket."
+TT_BLOCK_FROZEN,This piece is frozen after its last jump.
+TT_BLOCK_SPENT,This piece already time travelled and lost its temporal power.
+TT_BLOCK_CHECK,You cannot time travel while your king is in check.
+TT_BLOCK_ADVANTAGE,You need temporal advantage: your Bishops + Queens (%d) must outnumber the opponent's (%d).
+TT_BLOCK_NO_TARGET,No temporally neutral earlier turn has %s empty.
+TT_INVALID_TARGET,That turn is not a valid time-travel target.
+MATCH_OVER,The match is over.
+MATCH_TIME_RUN_OUT,Time has run out.
+RESULT_TIMEOUT,%s ran out of time on %s — %s wins
+RESULT_RESIGN,%s resigned — %s wins
+RESULT_DRAW_AGREEMENT,Draw by agreement
+RESULT_ILLEGAL,%s made %d illegal attempts — %s wins
+RESULT_BOARD_WIN,%s: %s — %s wins
+RESULT_DRAW,Draw — %s
+LOG_HIDDEN,%d. %s %s moved in a hidden dimension
+LOG_MOVE,%d. %s %s %s%s %s%s%s%s%s
+LOG_CLOCK,  [W %s  B %s]
+LOG_TIMETRAVEL,%d. %s TT %s%s  t%d -> t%d  (frozen %d turn%s)%s
+LOG_PLURAL_S,s
+LOG_CROSS,%d. %s %s %s%s %s %s %s%s%s
+LOG_SPLIT,%d. %s %s SPLIT %s: %s=%s | %s=%s%s
+CROSS_BLOCK_NOT_TURN,It is %s's turn on this board.
+CROSS_BLOCK_ONLY_RQ,Only spatially potent Bishops and Queens can cross into other boards.
+CROSS_BLOCK_Y_ONLY,Cross-board moves start from the neutral Y plane.
+CROSS_BLOCK_FROZEN,This piece is frozen.
+CROSS_BLOCK_SPENT,This piece has already crossed boards and lost its spatial potency.
+CROSS_BLOCK_ONE_BOARD,There is only one board. Split reality first.
+CROSS_BLOCK_NO_TARGET,"Nothing reachable: each path across the boards is blocked, or would expose your king."
+CROSS_TARGET_INVALID,That square cannot be reached across the boards.
+SPLIT_BLOCK_NOT_TURN,It is %s's turn on this board.
+SPLIT_BLOCK_ONLY_ROOK,"Only Rooks can split reality (Queens can cross boards, not split them)."
+SPLIT_BLOCK_Y_ONLY,A spatial split starts from the neutral Y plane.
+SPLIT_BLOCK_FROZEN,This Rook is frozen.
+SPLIT_BLOCK_SPENT,This Rook already used its spatial potency.
+SPLIT_BLOCK_NO_ADVANTAGE,You need spatial advantage: your Rooks + Queens with potency (%d) must outnumber the opponent's (%d).
+SPLIT_BLOCK_NO_MOVES,This Rook has no legal move to split with.
+SPLIT_MOVES_ILLEGAL,Both split moves must be legal moves of that Rook.
+MOD_CLOCK_STANDARD_TITLE,Standard clocks
+MOD_CLOCK_STANDARD_DESC,Time travel does not touch the clocks. Only the time you spent on the jump is deducted.
+MOD_CLOCK_REWIND_TITLE,Rewind clocks
+MOD_CLOCK_REWIND_DESC,Time travel also rewinds both clocks to how they were on the turn you jump to; then the time you spent on the jump is deducted.
+MOD_RIFT_ALERTS_TITLE,Rift alerts
+MOD_RIFT_ALERTS_DESC,Moves through a pocket dimension send a rift alert to opposing pieces on the squares they pass over (knights alert only their start and end squares).
+MOD_FOG_TITLE,Fog of war
+MOD_FOG_DESC,"Each player sees their own pocket and the neutral plane. The enemy pocket stays hidden except where a Knight, a piece inside it, or a check reveals it."
+RULES_DESC_BOARD,"[b]The board[/b]\nEvery game has three planes: the red [color=#ff7fa3]X[/color] pocket (White's), the neutral Y plane where the game starts, and the blue [color=#5cb4ff]Z[/color] pocket (Black's). Pieces step between Y and the pockets; only Knights jump between X and Z, and only Knights escape the enemy pocket.\n\n[b]Winning[/b]\nCheckmate or capture the enemy king on any board. Stalemate, the 75-move rule, fivefold repetition or insufficient material draw that board; the match is drawn when every board is drawn, or by agreement."
+RULES_DESC_FREEZE_DIST,ceil(turns travelled / 2)
+RULES_DESC_FREEZE_FIXED,%d of your turns
+RULES_DESC_TIMETRAVEL,[b]Time travel[/b]\nA Bishop or Queen in Y can jump back to a turn that was [i]temporally neutral[/i] (equal Bishops + Queens) with its own square empty. It needs temporal advantage now and must not be in check. The jump uses your turn; the traveller is frozen for %s and loses its temporal power.
+RULES_DESC_CLOCKS,[b]Clocks:[/b] %s — %s
+RULES_DESC_SPLIT,[b]Spatial split[/b]\nA Rook in Y with spatial advantage can tear reality in two: the board splits into two parallel boards and the rook makes a different move on each. The rook then loses its spatial potency.
+RULES_DESC_CROSS,"[b]Cross-board moves[/b]\nSpatially potent Bishops and Queens in Y can move along the strip of parallel games as though touching boards were one continuous board. A Bishop follows diagonal rays; a Queen follows orthogonal and diagonal rays. Click Cross-board move to show reachable squares as the same yellow circles used for ordinary moves. Rays pass through empty squares and stop at the first piece; an enemy piece there can be captured. Choosing a destination on the same game uses an ordinary move and keeps spatial potency. Choosing a square on another game moves the piece there, consumes its spatial potency and passes the turn on the game it left; the destination game keeps its own turn."
+RULES_DESC_TIME_TIMED,[b]Time control[/b]\n%d min per side on every board. %sRunning out of time loses the match.
+RULES_DESC_TIME_UNTIMED,[b]Time control[/b]\nUnlimited time.
+RULES_DESC_INC_CAPTURE,+%d s on every capture. 
+RULES_DESC_INC_MOVE,+%d s every move. 
+RULES_DESC_ILLEGAL,[b]Illegal moves[/b]\n%d illegal attempts lose the game.
+RULES_DESC_MODS,[b]Active mods:[/b] %s
+MENU_TITLE,PAIVIMA
+MENU_SUBTITLE,5D chess
+MENU_TAGLINE,"Divine, not for man,"
+MENU_TAGLINE_DEVA,"दिव्य, अमानुख"
+MENU_PLAY,Play
+MENU_LEARN,Learn to play
+LEARN_SUBTITLE,"Core rules for planes, timelines, and parallel games."
+MENU_MULTIPLAYER,Multiplayer
+MULTI_TITLE,Peer-to-peer match
+MULTI_NOTE,"Host a direct ENet match and share the connection ID, or enter the other player's IP:port. Internet hosts may need UDP port forwarding; this is a direct connection, not a relay service."
+MULTI_HOST,Host match
+MULTI_JOIN,Join match
+MULTI_ID_PLACEHOLDER,Connection ID (IP:port)
+MULTI_CONNECTING,Connecting to host…
+MULTI_WAIT_HOST,Connected. Waiting for the host to choose settings and start the match.
+MULTI_ERROR,Connection error: %s
+MULTI_SHARE_ID,"Share %s with the other player. Status: %s. Host uses White; joining player uses Black."
+MULTI_CONNECTED,other player connected
+MULTI_WAITING,waiting for the other player to connect
+MENU_CAMPAIGN,Campaign
+MENU_SETTINGS,Settings
+MENU_QUIT,Quit
+MENU_HERO_CAPTION,"Divine, not for Man."
+MENU_HERO_TIP,"Artwork: Paivima, 5D Chess"
+SETTINGS_TITLE,Settings
+SETTINGS_SECTION_AUDIO_VIDEO,Display & audio
+SETTINGS_SECTION_GAMEPLAY,Gameplay
+SETTINGS_SECTION_LANGUAGE,Language
+SETTINGS_PIECE_ART,2D piece art
+SETTINGS_PIECE_SET,Piece set
+SETTINGS_PIECE_CHOOSE,Choose image…
+SETTINGS_PIECE_SAMPLE,View sample
+SETTINGS_PIECE_HINT,"Standard is the default. Choose Indic, or use an 11-column × 4-row custom image; each cell is one 300×300 piece sprite."
+SETTINGS_PIECE_FILE_TITLE,Choose a custom 11×4 piece sheet
+SETTINGS_PIECE_SAMPLE_TITLE,Custom 2D piece sheet example
+SETTINGS_PIECE_SAMPLE_NOTE,"The example below has 11 columns and 4 rows. Keep every cell the same size; the game reads the first and third rows for Black and White pieces."
+SETTINGS_VOLUME,Volume
+SETTINGS_FULLSCREEN,Fullscreen
+SETTINGS_SHOW_LOG,Show move log in games
+SETTINGS_ANIMATIONS,Animations (rift pulses)
+SETTINGS_DEV_TOOLS,Developer tools (random move button)
+SETTINGS_BOARD_VIEW,Board view (all boards)
+SETTINGS_POV_WHITE,White's point of view
+SETTINGS_POV_BLACK,Black's point of view
+SETTINGS_VIEW_ONLY,One orientation for every board; Flip view on the match screen swaps sides.
+SETTINGS_LANGUAGE,Language
+SETTINGS_LANGUAGE_HINT,More languages can be added as extra columns in localization/translations.csv.
+SETTINGS_CLOSE,Close
+RULES_TITLE,Choose the rules
+RULES_SUBTITLE,"Tune the clocks and mods, then start the match."
+RULES_SECTION_PRESETS,Presets
+RULES_PRESET_CLASSICAL,Classical 10+15
+RULES_PRESET_BLITZ,Blitz 3+2
+RULES_PRESET_UNTIMED,Untimed
+RULES_SECTION_CLOCKS,Clocks
+RULES_TIMED,Timed game (running out of time loses)
+RULES_TIME_PER_SIDE,"Time per side, per board"
+RULES_MINUTES_SUFFIX, min
+RULES_INCREMENT,Increment
+RULES_SECONDS_SUFFIX, s
+RULES_INC_APPLIES,Increment applies
+RULES_INC_NONE,None
+RULES_INC_CAPTURE,On every capture
+RULES_INC_EVERY_MOVE,Every move
+RULES_CLOCK_MODE,Time travel clock mode
+RULES_SECTION_MODS,Mods
+RULES_SECTION_OTHER,Other
+RULES_FREEZE_MODE,Time travel freeze
+RULES_FREEZE_SCALED,Scale with turns travelled
+RULES_FREEZE_FIXED,Fixed duration
+RULES_FREEZE_DURATION,Fixed freeze duration
+RULES_TURNS_SUFFIX, turn(s)
+RULES_ILLEGAL_LIMIT,Illegal attempts that lose
+RULES_ILLEGAL_SUFFIX,  (0 = unlimited)
+RULES_AUTO_DRAWS,75-move rule and fivefold repetition
+RULES_BACK,Back
+RULES_START,Start match
+RULES_EXPLANATION_HEADING,Rules in this match
+CAMPAIGN_TITLE,Campaign
+CAMPAIGN_BODY,"Story chapters that teach the rules of Paivima, with 2.5D exploration between boards, will live here.\n\nComing soon."
+CAMPAIGN_BACK,Back to menu
+GAME_BRAND_SUB,5D chess
+GAME_MENU,Menu
+GAME_LOG,Log
+GAME_DRAW,Draw
+GAME_RESIGN,Resign
+GAME_RESIGN_WHITE,White resigns
+GAME_RESIGN_BLACK,Black resigns
+GAME_RESIGN_CONFIRM,%s resigns the match?
+GAME_PREV,Prev
+GAME_NEXT,Next
+GAME_PREV_TIP,Scroll to the previous parallel board
+GAME_NEXT_TIP,Scroll to the next parallel board
+GAME_BOARD_OF,Board %d of %d
+GAME_H_CLOCKS,Clocks
+GAME_H_BOARD,Selected board
+GAME_H_ALERTS,Alerts
+GAME_H_LEGEND,Legend
+GAME_H_SELECTION,Selection
+GAME_H_ACTIONS,Actions
+GAME_H_LOG,Move log
+GAME_TURN_WHITE,White to move
+GAME_TURN_BLACK,Black to move
+GAME_SUMMARY_FOCUS,focus %s
+GAME_FOCUS_NONE,—
+GAME_DIFF_EVEN,%s even
+GAME_DIFF_EDGE,%s +%d %s
+GAME_SCORE_TEMPORAL,Temporal
+GAME_SCORE_SPATIAL,Spatial
+GAME_SIDE_W,W
+GAME_SIDE_B,B
+GAME_SCORE_LINE,%s   ·   %s
+GAME_ACT_TT,Time travel
+GAME_ACT_SPLIT,Spatial split
+GAME_ACT_CROSS,Cross-board move
+GAME_ACT_CASTLE_K,Castle O-O
+GAME_ACT_CASTLE_Q,Castle O-O-O
+GAME_ACT_CANCEL,Cancel
+GAME_ACT_RANDOM,Random
+GAME_ACT_RANDOM_TIP,Play a random legal move (testing tool)
+GAME_ACT_UNDO,Undo
+GAME_TT_EARLIER,< Earlier
+GAME_TT_LATER,Later >
+GAME_TT_CONFIRM,Confirm time travel
+GAME_TT_LABEL,Jump back to t%d   (%d of %d)
+GAME_NO_SELECTION,[color=#b9a88f]No piece selected.[/color]
+GAME_STATUS_IDLE,Click one of your pieces to select it.
+GAME_STATUS_SELECTED,Click a highlighted square to move.
+GAME_STATUS_CROSS,Click a yellow circle to move. Circles on another game cross the seam and use spatial potency.
+GAME_STATUS_TT,Previewing the board at t%d. Nothing happens until you confirm; cancel returns to the present.
+GAME_STATUS_SPLIT1,Spatial split 1 of 2: choose the Rook's destination on %s.
+GAME_STATUS_SPLIT2,Spatial split 2 of 2: choose the Rook's destination on %s.
+GAME_ILLEGAL_COUNTER,Illegal attempts   White %d/%d   Black %d/%d
+GAME_SEL_TITLE,[b]%s %s[/b] on %s %s
+GAME_SEL_MOVES,Legal moves: %d
+GAME_SEL_TEMPORAL,Temporal power: %s
+GAME_SEL_SPATIAL,Spatial potency: %s
+GAME_SEL_YES,yes
+GAME_SEL_USED,[color=#ff8a8a]used[/color]
+GAME_SEL_CROSS,Cross-board targets: %d
+GAME_SEL_FROZEN,[color=#8fd3ff]Frozen for %d turn(s)[/color]
+LEGEND_REACHABLE,Reachable
+LEGEND_CAPTURE,Capture
+LEGEND_CROSS,Cross-board
+LEGEND_RIFT,Rift alert
+LEGEND_SELECTED,Selected
+LEGEND_FOG,Hidden (fog)
+LEGEND_TEMPORAL,Can time travel
+LEGEND_SPATIAL,Spatial power
+LEGEND_FROZEN,Frozen
+LEGEND_LAST,Last move
+ALERT_CHECK,CHECK on %s: %s king at %s
+ALERT_RIFT,Alert - rift felt at %s
+TOAST_CHECK,Check on %s: %s's king is attacked.
+TOAST_RIFT,Rift felt on %s at %s
+TOAST_MATCH_OVER,The match is over.
+TOAST_CONFIRM_TT_FIRST,Confirm the jump or cancel it before using the boards.
+TOAST_FOG_HIDDEN,That square is hidden by fog of war.
+TOAST_EMPTY_SQUARE,Empty square. Click one of your pieces first.
+TOAST_FINISHED,%s is finished: %s.
+TOAST_FROZEN_PIECE,This %s is frozen after time travelling and cannot move this turn.
+TOAST_CHECK_CANT_RESOLVE,"Your king is in check, and this piece cannot resolve it."
+TOAST_NO_MOVES,"This piece has no legal moves right now (blocked, or it would expose your king)."
+TOAST_PROMOTE,Promote to %s
+TOAST_SELECT_BQ,Select a Bishop or Queen first.
+TOAST_TT_DONE,Time travelled to t%d. The turn passes; the piece is frozen.
+TOAST_SELECT_ROOK,Select a Rook first.
+TOAST_SPLIT_PICK,Choose the Rook's destination on %s.
+TOAST_SPLIT_DONE,Reality split! A new parallel board was created.
+TOAST_SELECT_RQ,Select a Rook or Queen first.
+TOAST_CROSS_HINT,Click a yellow circle on another board to cross the seam.
+TOAST_NO_LEGAL,No legal moves are available.
+TOAST_UNDONE,Undid the last match action.
+TOAST_NOTHING_TO_UNDO,There is no match action to undo.
+DIALOG_DRAW_TITLE,Draw
+DIALOG_DRAW_TEXT,Both players agree to a draw?
+DIALOG_DRAW_OK,Agree to draw
+DIALOG_RESIGN_TITLE,Resign
+DIALOG_RESIGN_OK,Resign
+DIALOG_RESULT_TITLE,Match over
+DIALOG_RESULT_VIEW,View board
+DIALOG_RESULT_REMATCH,Rematch
+DIALOG_RESULT_MENU,Main menu
+PLANE_X_NAME,White's pocket
+PLANE_Y_NAME,Neutral plane
+PLANE_Z_NAME,Black's pocket
+GAME_LEGEND,Legend
+GAME_LEGEND_TIP,Hover to see the colour key.
+GAME_LOG_TIP,Show or hide the move log
+GAME_LOG_COLLAPSE,Collapse
+GAME_LOG_EXPAND,Expand
+GAME_MENU_TIP,Resign first to leave the match.
+TOAST_MENU_NEEDS_RESIGN,You cannot leave without resigning.
+LOG_EMPTY,No moves yet.
+GAME_ZOOM_OUT_TIP,Zoom out
+GAME_ZOOM_IN_TIP,Zoom in
+GAME_ZOOM_SLIDER_TIP,Zoom the board area (mouse wheel or pinch also zooms)
+GAME_ZOOM_FIT,Fit
+GAME_ZOOM_FIT_TIP,Show every board at once
+GAME_ZOOM_OUT_SIGN,−
+GAME_ZOOM_IN_SIGN,+
+GAME_FLIP_VIEW,Flip view
+GAME_FLIP_VIEW_TIP,Flip every board at once between White's and Black's side
+GAME_STATUS_INTEL,Inspecting an enemy piece. Click it again or press Cancel to close; click one of your pieces to select it.
+DIALOG_SPLIT_TITLE,Spatial split
+DIALOG_SPLIT_TEXT,"Split reality into two parallel boards? Both boards are created first, then you choose the Rook's move on each board."
+DIALOG_SPLIT_OK,Split reality
+SPLIT_PENDING_LOCKED,"Finish the split first: choose the Rook's move on each board, or undo / cancel the split."
+SPLIT_NOT_PENDING,There is no split waiting for moves.
+SPLIT_WRONG_BOARD,That move does not belong to either of the two split boards.
+SPLIT_MOVE_ALREADY_DONE,This split board already has its Rook move.
+SPLIT_MOVE_NOT_POSSIBLE,The Rook can no longer split from this square.
+TOAST_SPLIT_CANCELLED,Split cancelled: the single board is back.
