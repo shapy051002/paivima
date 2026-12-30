@@ -40,6 +40,7 @@ jobs:
 
       - name: Import project and export Web build
         run: |
+          mkdir -p build/web
           Godot_v4.6.3-stable_linux.x86_64 --headless --path . --import
           Godot_v4.6.3-stable_linux.x86_64 --headless --path . --export-release Web build/web/index.html
 
