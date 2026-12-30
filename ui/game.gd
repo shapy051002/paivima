@@ -75,13 +75,26 @@ var resign_dialog: ConfirmationDialog
 var split_dialog: ConfirmationDialog
 var result_dialog: AcceptDialog
 
+# compact / mobile layout
+var _compact := false
+var _column: VBoxContainer
+var _right_panel: PanelContainer
+var _compact_bar: PanelContainer
+var _compact_toggle: Button
+var _btn_compact_legend: Button
+var _btn_panel_zoom_out: Button
+var _btn_panel_zoom_in: Button
+var _panel_open := false
+var _font_entries: Array = []
+
 
 func _ready() -> void:
 	if not OS.has_feature("web") and not bool(App.settings.get("fullscreen", false)):
 		App.set_setting("fullscreen", true)
 	if not OS.has_feature("web"):
 		call_deferred("_ensure_game_fullscreen")
-	theme = UITheme.build()
+	_compact = App.compact_ui
+	theme = UITheme.build(App.font_scale())
 	rules = App.rules.clone()
 	mt = PVMatch.new(rules)
 	mt.changed.connect(_on_changed)
@@ -92,6 +105,38 @@ func _ready() -> void:
 		Net.action_received.connect(_on_network_action_received)
 	_build_ui()
 	get_viewport().size_changed.connect(_on_viewport_resized)
+	if not App.display_mode_changed.is_connected(_on_display_mode_changed):
+		App.display_mode_changed.connect(_on_display_mode_changed)
+	_refresh()
+	_update_log()
+
+
+func _on_display_mode_changed() -> void:
+	if App.compact_ui == _compact:
+		return
+	_compact = App.compact_ui
+	_rebuild_ui()
+
+
+## Rebuilds the screen when the layout switches between desktop and compact (e.g. a
+## desktop window narrowed below the compact threshold). Match state stays untouched.
+func _rebuild_ui() -> void:
+	if _toast_tween != null:
+		_toast_tween.kill()
+		_toast_tween = null
+	for c in get_children():
+		remove_child(c)
+		c.queue_free()
+	_rows.clear()
+	_clock_cards.clear()
+	_font_entries.clear()
+	_built_ids.clear()
+	_board_view_built = false
+	_last_board_count = -1
+	_log_sig = ""
+	_panel_open = false
+	theme = UITheme.build(App.font_scale())
+	_build_ui()
 	_refresh()
 	_update_log()
 
@@ -107,13 +152,10 @@ func _build_ui() -> void:
 
 	var root := MarginContainer.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var margin := 6 if _compact else 10
 	for side in ["left", "right", "top", "bottom"]:
-		root.add_theme_constant_override("margin_" + side, 10)
+		root.add_theme_constant_override("margin_" + side, margin)
 	add_child(root)
-
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	root.add_child(row)
 
 	# ---- left ~75%: zoomable, pannable stage; parallel boards form one touching strip
 	board_viewport = BoardViewport.new()
@@ -122,11 +164,30 @@ func _build_ui() -> void:
 	board_viewport.resized.connect(_on_board_area_resized)
 	board_viewport.square_clicked.connect(_on_square)
 	board_viewport.center_board_changed.connect(_on_view_center_changed)
-	row.add_child(board_viewport)
 
-	# ---- right: every piece of information, controls and the log
-	row.add_child(_build_right_panel())
+	if _compact:
+		# Phone/portrait layout: the stage fills the screen between a slim bottom bar and
+		# an expandable details sheet (collapsed by default so the boards get maximum room).
+		_column = VBoxContainer.new()
+		_column.add_theme_constant_override("separation", 6)
+		root.add_child(_column)
+		_column.add_child(board_viewport)
+		_compact_bar = _build_compact_bar()
+		_column.add_child(_compact_bar)
+		var parts := _build_right_panel()
+		_right_panel = parts as PanelContainer
+		_right_panel.visible = _panel_open
+		_column.add_child(_right_panel)
+	else:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		root.add_child(row)
+		row.add_child(board_viewport)
+		# ---- right: every piece of information, controls and the log
+		_right_panel = _build_right_panel() as PanelContainer
+		row.add_child(_right_panel)
 	_build_overlays()
+	_apply_panel_zoom()
 
 
 func _side_panel(style: StyleBoxFlat) -> Array:
@@ -135,13 +196,15 @@ func _side_panel(style: StyleBoxFlat) -> Array:
 	panel.custom_minimum_size = Vector2(0, 0)
 	panel.add_theme_stylebox_override("panel", style)
 	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# Compact panels can be text-zoomed past the phone width; allow horizontal panning
+	# then instead of letting the panel push the whole screen wider than the viewport.
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if _compact else ScrollContainer.SCROLL_MODE_DISABLED
 	panel.add_child(scroll)
 	UITheme.style_scrollbar(scroll.get_v_scroll_bar(), 7)
 	var inset := MarginContainer.new()
 	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	inset.add_theme_constant_override("margin_left", 14)
-	inset.add_theme_constant_override("margin_right", 18)
+	inset.add_theme_constant_override("margin_left", 10 if _compact else 14)
+	inset.add_theme_constant_override("margin_right", 12 if _compact else 18)
 	inset.add_theme_constant_override("margin_top", 6)
 	inset.add_theme_constant_override("margin_bottom", 6)
 	scroll.add_child(inset)
@@ -160,9 +223,114 @@ func _heading(parent: Control, text: String) -> Label:
 	l.text = text
 	l.theme_type_variation = "Caption"
 	l.add_theme_color_override("font_color", UITheme.ACCENT)
-	l.add_theme_font_size_override("font_size", 11)
+	_reg_font(l, 11)
 	parent.add_child(l)
 	return l
+
+
+# ------------------------------------------------------------- panel text zoom
+func _panel_zoom() -> float:
+	return clampf(float(App.settings.get("panel_zoom", 1.0)), 0.85, 1.6)
+
+
+func _zoom_font_size(base: int) -> int:
+	if not _compact:
+		return base
+	return maxi(8, roundi(float(base) * App.font_scale() * _panel_zoom()))
+
+
+## Registers an explicit font-size override so the compact panel zoom buttons can rescale
+## it later. Desktop keeps the exact original base sizes.
+func _reg_font(ctrl: Control, base: int, key := "font_size") -> void:
+	_font_entries.append({"ctrl": ctrl, "base": base, "key": key})
+	ctrl.add_theme_font_size_override(key, _zoom_font_size(base))
+
+
+func _apply_panel_zoom() -> void:
+	if not _compact:
+		return
+	for e in _font_entries:
+		var c: Variant = e["ctrl"]
+		if is_instance_valid(c) and c is Control:
+			(c as Control).add_theme_font_size_override(String(e["key"]), _zoom_font_size(int(e["base"])))
+	var z := _panel_zoom()
+	var panel_theme := UITheme.build(App.font_scale() * z)
+	if _right_panel != null:
+		_right_panel.theme = panel_theme
+	if legend_popup != null:
+		legend_popup.theme = panel_theme
+	if _btn_panel_zoom_out != null:
+		_btn_panel_zoom_out.disabled = z <= 0.851
+	if _btn_panel_zoom_in != null:
+		_btn_panel_zoom_in.disabled = z >= 1.599
+
+
+func _change_panel_zoom(delta: float) -> void:
+	var z := clampf(snappedf(_panel_zoom() + delta, 0.05), 0.85, 1.6)
+	App.settings["panel_zoom"] = z
+	App.save_settings()
+	_apply_panel_zoom()
+
+
+func _build_compact_bar() -> PanelContainer:
+	var bar := PanelContainer.new()
+	bar.add_theme_stylebox_override("panel", UITheme.box(Color("#140f0d"), 12, UITheme.BORDER, 1, 6, 5))
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	bar.add_child(h)
+	_compact_toggle = Button.new()
+	_compact_toggle.theme_type_variation = "CompactButton"
+	_compact_toggle.focus_mode = Control.FOCUS_NONE
+	_compact_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_compact_toggle.custom_minimum_size = Vector2(0, 46)
+	_compact_toggle.text = Loc.t("GAME_PANEL_SHOW")
+	_compact_toggle.pressed.connect(_toggle_panel)
+	h.add_child(_compact_toggle)
+	_btn_compact_legend = Button.new()
+	_btn_compact_legend.theme_type_variation = "GhostButton"
+	_btn_compact_legend.focus_mode = Control.FOCUS_NONE
+	_btn_compact_legend.custom_minimum_size = Vector2(0, 46)
+	_btn_compact_legend.text = Loc.t("GAME_LEGEND")
+	_btn_compact_legend.pressed.connect(_toggle_legend_popup)
+	h.add_child(_btn_compact_legend)
+	_btn_panel_zoom_out = Button.new()
+	_btn_panel_zoom_out.theme_type_variation = "GhostButton"
+	_btn_panel_zoom_out.focus_mode = Control.FOCUS_NONE
+	_btn_panel_zoom_out.custom_minimum_size = Vector2(44, 46)
+	_btn_panel_zoom_out.text = Loc.t("GAME_ZOOM_OUT_SIGN")
+	_btn_panel_zoom_out.tooltip_text = Loc.t("GAME_PANEL_ZOOM_OUT_TIP")
+	_btn_panel_zoom_out.pressed.connect(func() -> void: _change_panel_zoom(-0.1))
+	h.add_child(_btn_panel_zoom_out)
+	_btn_panel_zoom_in = Button.new()
+	_btn_panel_zoom_in.theme_type_variation = "GhostButton"
+	_btn_panel_zoom_in.focus_mode = Control.FOCUS_NONE
+	_btn_panel_zoom_in.custom_minimum_size = Vector2(44, 46)
+	_btn_panel_zoom_in.text = Loc.t("GAME_ZOOM_IN_SIGN")
+	_btn_panel_zoom_in.tooltip_text = Loc.t("GAME_PANEL_ZOOM_IN_TIP")
+	_btn_panel_zoom_in.pressed.connect(func() -> void: _change_panel_zoom(0.1))
+	h.add_child(_btn_panel_zoom_in)
+	return bar
+
+
+func _toggle_panel() -> void:
+	_panel_open = not _panel_open
+	if _right_panel != null:
+		_right_panel.visible = _panel_open
+	if board_viewport != null:
+		# On short landscape phones there is not enough height to show boards and the
+		# details sheet together; let the sheet take the whole stage while it is open.
+		board_viewport.visible = not (_panel_open and _is_short_compact())
+	if _compact_toggle != null:
+		_compact_toggle.text = Loc.t("GAME_PANEL_HIDE" if _panel_open else "GAME_PANEL_SHOW")
+	if not _panel_open:
+		_hide_legend_popup()
+
+
+func _is_short_compact() -> bool:
+	var h := size.y
+	if h <= 0.0:
+		h = get_viewport_rect().size.y
+	return _compact and h < 520.0
 
 
 func _action_button(parent: Control, text: String, action: Callable) -> Button:
@@ -202,17 +370,17 @@ func _build_clock_card(color: int) -> PanelContainer:
 	var name_l := Label.new()
 	name_l.text = PV.color_name(color)
 	name_l.theme_type_variation = "ValueLabel"
-	name_l.add_theme_font_size_override("font_size", 12)
+	_reg_font(name_l, 12)
 	v.add_child(name_l)
 	var note := Label.new()
 	note.theme_type_variation = "Muted"
-	note.add_theme_font_size_override("font_size", 10)
+	_reg_font(note, 10)
 	note.text = ""
 	v.add_child(note)
 	h.add_child(v)
 	var clk := Label.new()
 	clk.theme_type_variation = "ClockLabel"
-	clk.add_theme_font_size_override("font_size", 24)
+	_reg_font(clk, 24)
 	clk.text = "10:00"
 	clk.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	h.add_child(clk)
@@ -251,7 +419,7 @@ func _build_legend() -> Control:
 		var l := Label.new()
 		l.text = Loc.t(it[1])
 		l.theme_type_variation = "Muted"
-		l.add_theme_font_size_override("font_size", 12)
+		_reg_font(l, 12)
 		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -264,8 +432,14 @@ func _build_right_panel() -> Control:
 	var parts := _side_panel(UITheme.box(Color("#140f0d"), 14, UITheme.BORDER, 1, 0, 0))
 	var panel: PanelContainer = parts[0]
 	var v: VBoxContainer = parts[1]
-	panel.custom_minimum_size = Vector2(RIGHT_W, 0)
-	panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	if _compact:
+		panel.custom_minimum_size = Vector2(0, 0)
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		panel.size_flags_stretch_ratio = 1.25
+	else:
+		panel.custom_minimum_size = Vector2(RIGHT_W, 0)
+		panel.size_flags_horizontal = Control.SIZE_SHRINK_END
 
 	# brand + legend hover trigger + guarded menu button
 	var brand_row := HBoxContainer.new()
@@ -279,23 +453,27 @@ func _build_right_panel() -> Control:
 	var brand := Label.new()
 	brand.text = Loc.t("MENU_TITLE")
 	brand.theme_type_variation = "BrandLabel"
-	brand.add_theme_font_size_override("font_size", 28)
+	_reg_font(brand, 28)
 	brand_box.add_child(brand)
 	var brand_sub := Label.new()
 	brand_sub.text = Loc.t("GAME_BRAND_SUB")
 	brand_sub.theme_type_variation = "Muted"
-	brand_sub.add_theme_font_size_override("font_size", 10)
+	_reg_font(brand_sub, 10)
 	brand_box.add_child(brand_sub)
 
 	legend_trigger = Button.new()
 	legend_trigger.text = Loc.t("GAME_LEGEND")
 	legend_trigger.theme_type_variation = "GhostButton"
-	legend_trigger.add_theme_font_size_override("font_size", 12)
+	_reg_font(legend_trigger, 12)
 	legend_trigger.focus_mode = Control.FOCUS_NONE
 	legend_trigger.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	legend_trigger.tooltip_text = Loc.t("GAME_LEGEND_TIP")
-	legend_trigger.mouse_entered.connect(_show_legend_popup)
-	legend_trigger.mouse_exited.connect(_hide_legend_popup)
+	if _compact:
+		legend_trigger.tooltip_text = Loc.t("GAME_LEGEND_TIP_TAP")
+		legend_trigger.pressed.connect(_toggle_legend_popup)
+	else:
+		legend_trigger.tooltip_text = Loc.t("GAME_LEGEND_TIP")
+		legend_trigger.mouse_entered.connect(_show_legend_popup)
+		legend_trigger.mouse_exited.connect(_hide_legend_popup)
 	brand_row.add_child(legend_trigger)
 
 	var menu_btn := Button.new()
@@ -345,7 +523,7 @@ func _build_right_panel() -> Control:
 	_heading(v, Loc.t("GAME_H_ALERTS"))
 	alerts_label = Label.new()
 	alerts_label.theme_type_variation = "Muted"
-	alerts_label.add_theme_font_size_override("font_size", 13)
+	_reg_font(alerts_label, 13)
 	alerts_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(alerts_label)
 
@@ -355,13 +533,13 @@ func _build_right_panel() -> Control:
 	sel_info.bbcode_enabled = true
 	sel_info.fit_content = true
 	sel_info.scroll_active = false
-	sel_info.add_theme_font_size_override("normal_font_size", 13)
-	sel_info.add_theme_font_size_override("bold_font_size", 14)
+	_reg_font(sel_info, 13, "normal_font_size")
+	_reg_font(sel_info, 14, "bold_font_size")
 	v.add_child(sel_info)
 
 	status_label = Label.new()
 	status_label.theme_type_variation = "Muted"
-	status_label.add_theme_font_size_override("font_size", 12)
+	_reg_font(status_label, 12)
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(status_label)
 
@@ -405,7 +583,7 @@ func _build_right_panel() -> Control:
 
 	illegal_label = Label.new()
 	illegal_label.theme_type_variation = "Muted"
-	illegal_label.add_theme_font_size_override("font_size", 12)
+	_reg_font(illegal_label, 12)
 	illegal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(illegal_label)
 
@@ -432,7 +610,7 @@ func _build_right_panel() -> Control:
 	log_toggle_btn = Button.new()
 	log_toggle_btn.theme_type_variation = "GhostButton"
 	log_toggle_btn.focus_mode = Control.FOCUS_NONE
-	log_toggle_btn.add_theme_font_size_override("font_size", 12)
+	_reg_font(log_toggle_btn, 12)
 	log_toggle_btn.pressed.connect(_toggle_log_open)
 	log_head.add_child(log_toggle_btn)
 	log_panel.add_child(log_head)
@@ -442,9 +620,9 @@ func _build_right_panel() -> Control:
 	log_text = RichTextLabel.new()
 	log_text.bbcode_enabled = false
 	log_text.scroll_following = true
-	log_text.custom_minimum_size = Vector2(0, 58)
+	log_text.custom_minimum_size = Vector2(0, 90 if _compact else 58)
 	log_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	log_text.add_theme_font_size_override("normal_font_size", 12)
+	_reg_font(log_text, 12, "normal_font_size")
 	log_text_frame.add_child(log_text)
 	log_panel.add_child(log_text_frame)
 	v.add_child(log_panel)
@@ -511,36 +689,37 @@ func _build_top_bar() -> Control:
 
 
 func _build_overlays() -> void:
-	# toast: non-blocking message confined to the right-hand info column
+	# toast: non-blocking message confined to the right-hand info column (or full width on compact)
 	var tm := MarginContainer.new()
 	tm.set_anchors_preset(Control.PRESET_FULL_RECT)
 	tm.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tm.add_theme_constant_override("margin_top", 16)
-	tm.add_theme_constant_override("margin_right", 20)
+	tm.add_theme_constant_override("margin_top", 8 if _compact else 16)
+	tm.add_theme_constant_override("margin_left", 10 if _compact else 0)
+	tm.add_theme_constant_override("margin_right", 10 if _compact else 20)
 	add_child(tm)
 	var th := HBoxContainer.new()
-	th.alignment = BoxContainer.ALIGNMENT_END
+	th.alignment = BoxContainer.ALIGNMENT_BEGIN if _compact else BoxContainer.ALIGNMENT_END
 	th.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tm.add_child(th)
 	toast_panel = PanelContainer.new()
 	toast_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	toast_panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	toast_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL if _compact else Control.SIZE_SHRINK_END
 	toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	toast_panel.visible = false
 	th.add_child(toast_panel)
 	toast_label = Label.new()
-	toast_label.custom_minimum_size = Vector2(292, 0)
+	toast_label.custom_minimum_size = Vector2(0 if _compact else 292, 0)
 	toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	toast_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	toast_label.add_theme_font_size_override("font_size", 15)
+	toast_label.add_theme_font_size_override("font_size", roundi(15.0 * App.font_scale()) if _compact else 15)
 	toast_label.add_theme_font_override("font", UITheme.font_medium())
 	toast_panel.add_child(toast_label)
 
-	# legend key: only visible while the "Legend" trigger in the sidebar is hovered.
-	# Placed at the top-right of the board area, beside the sidebar, and ignores the mouse.
+	# legend key: hover popup on desktop; tap-toggle popup on compact touch screens.
+	# Placed at the top-right of the board area, beside the sidebar (centred on compact).
 	legend_popup = PanelContainer.new()
 	legend_popup.visible = false
-	legend_popup.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	legend_popup.mouse_filter = Control.MOUSE_FILTER_STOP if _compact else Control.MOUSE_FILTER_IGNORE
 	legend_popup.custom_minimum_size = Vector2(300, 0)
 	var legend_style := UITheme.box(Color("#17120f"), 12, UITheme.BORDER_HI, 1, 14, 12)
 	legend_style.bg_color.a = 0.96
@@ -554,7 +733,7 @@ func _build_overlays() -> void:
 	var lh := Label.new()
 	lh.text = Loc.t("GAME_H_LEGEND")
 	lh.theme_type_variation = "Heading"
-	lh.add_theme_font_size_override("font_size", 15)
+	_reg_font(lh, 15)
 	lh.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lv.add_child(lh)
 	lv.add_child(_build_legend())
@@ -607,7 +786,8 @@ func _build_overlays() -> void:
 	add_child(result_dialog)
 
 
-## Places the hover legend beside the sidebar, over the top-right corner of the board area.
+## Places the legend over the top-right corner of the board area on desktop, or centred
+## near the top of the board area on compact screens.
 func _show_legend_popup() -> void:
 	if legend_popup == null or board_viewport == null:
 		return
@@ -617,12 +797,24 @@ func _show_legend_popup() -> void:
 	br.position += board_viewport.get_global_rect().position
 	var origin := get_global_rect().position
 	var px := maxf(br.position.x + 8.0, br.end.x - legend_popup.size.x - 12.0)
-	legend_popup.position = Vector2(px, br.position.y + 12.0) - origin
+	if _compact:
+		px = maxf(br.position.x + 8.0, br.position.x + (br.size.x - legend_popup.size.x) * 0.5)
+		px = minf(px, maxf(br.position.x + 8.0, br.end.x - legend_popup.size.x - 8.0))
+	legend_popup.position = Vector2(px, br.position.y + (10.0 if _compact else 12.0)) - origin
 
 
 func _hide_legend_popup() -> void:
 	if legend_popup != null:
 		legend_popup.visible = false
+
+
+func _toggle_legend_popup() -> void:
+	if legend_popup == null:
+		return
+	if legend_popup.visible:
+		_hide_legend_popup()
+	else:
+		_show_legend_popup()
 
 
 func _toggle_log_open() -> void:
@@ -876,6 +1068,9 @@ func _show_result() -> void:
 
 # ================================================================ click handling
 func _on_square(game: PVGame, sq: int) -> void:
+	if _compact and legend_popup != null and legend_popup.visible:
+		_hide_legend_popup()
+		return
 	if mt.over:
 		_toast(Loc.t("TOAST_MATCH_OVER"), "warn")
 		return

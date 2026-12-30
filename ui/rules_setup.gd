@@ -19,50 +19,84 @@ var _network_status: Label
 var _start_button: Button
 var _host_color_option: OptionButton
 var _loading := true
+var _compact := false
+var _page_margin: MarginContainer
 
 
 func _ready() -> void:
-	theme = UITheme.build()
+	_compact = App.compact_ui
+	theme = UITheme.build(App.font_scale())
 	rules = App.rules.clone()
+	resized.connect(_on_resized)
 
 	add_child(UITheme.make_background())
 
-	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	for side in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 28)
-	add_child(margin)
+	_page_margin = MarginContainer.new()
+	_page_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(_page_margin)
 
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 14)
-	margin.add_child(root)
+	root.add_theme_constant_override("separation", 10 if _compact else 14)
+	_page_margin.add_child(root)
 
-	var head_row := HBoxContainer.new()
-	head_row.add_theme_constant_override("separation", 16)
-	root.add_child(head_row)
-	var title := Label.new()
-	title.text = Loc.t("RULES_TITLE")
-	title.theme_type_variation = "ScreenTitle"
-	head_row.add_child(title)
-	var subtitle := Label.new()
-	subtitle.text = Loc.t("RULES_SUBTITLE")
-	subtitle.theme_type_variation = "Muted"
-	subtitle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	head_row.add_child(subtitle)
-	if Net.online and Net.is_host:
-		var header_spacer := Control.new()
-		header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		head_row.add_child(header_spacer)
-		var color_label := Label.new()
-		color_label.text = Loc.t("MULTI_HOST_COLOR")
-		color_label.theme_type_variation = "Muted"
-		head_row.add_child(color_label)
-		_host_color_option = OptionButton.new()
-		_host_color_option.add_item(Loc.t("COLOR_WHITE"), PV.WHITE)
-		_host_color_option.add_item(Loc.t("COLOR_BLACK"), PV.BLACK)
-		_host_color_option.add_item(Loc.t("MULTI_RANDOM"), 2)
-		_host_color_option.select(2)
-		head_row.add_child(_host_color_option)
+	if _compact:
+		var head := VBoxContainer.new()
+		head.add_theme_constant_override("separation", 2)
+		root.add_child(head)
+		var title := Label.new()
+		title.text = Loc.t("RULES_TITLE")
+		title.theme_type_variation = "ScreenTitle"
+		title.add_theme_font_size_override("font_size", 30)
+		head.add_child(title)
+		var subtitle := Label.new()
+		subtitle.text = Loc.t("RULES_SUBTITLE")
+		subtitle.theme_type_variation = "Muted"
+		subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		head.add_child(subtitle)
+		if Net.online and Net.is_host:
+			var color_row := HBoxContainer.new()
+			color_row.add_theme_constant_override("separation", 8)
+			head.add_child(color_row)
+			var color_label := Label.new()
+			color_label.text = Loc.t("MULTI_HOST_COLOR")
+			color_label.theme_type_variation = "Muted"
+			color_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			color_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			color_row.add_child(color_label)
+			_host_color_option = OptionButton.new()
+			_host_color_option.custom_minimum_size.y = 42
+			_host_color_option.add_item(Loc.t("COLOR_WHITE"), PV.WHITE)
+			_host_color_option.add_item(Loc.t("COLOR_BLACK"), PV.BLACK)
+			_host_color_option.add_item(Loc.t("MULTI_RANDOM"), 2)
+			_host_color_option.select(2)
+			color_row.add_child(_host_color_option)
+	else:
+		var head_row := HBoxContainer.new()
+		head_row.add_theme_constant_override("separation", 16)
+		root.add_child(head_row)
+		var title := Label.new()
+		title.text = Loc.t("RULES_TITLE")
+		title.theme_type_variation = "ScreenTitle"
+		head_row.add_child(title)
+		var subtitle := Label.new()
+		subtitle.text = Loc.t("RULES_SUBTITLE")
+		subtitle.theme_type_variation = "Muted"
+		subtitle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		head_row.add_child(subtitle)
+		if Net.online and Net.is_host:
+			var header_spacer := Control.new()
+			header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			head_row.add_child(header_spacer)
+			var color_label := Label.new()
+			color_label.text = Loc.t("MULTI_HOST_COLOR")
+			color_label.theme_type_variation = "Muted"
+			head_row.add_child(color_label)
+			_host_color_option = OptionButton.new()
+			_host_color_option.add_item(Loc.t("COLOR_WHITE"), PV.WHITE)
+			_host_color_option.add_item(Loc.t("COLOR_BLACK"), PV.BLACK)
+			_host_color_option.add_item(Loc.t("MULTI_RANDOM"), 2)
+			_host_color_option.select(2)
+			head_row.add_child(_host_color_option)
 
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -71,19 +105,23 @@ func _ready() -> void:
 
 	# Settings only: the rules themselves live on the home screen under "Learn to play".
 	var left := PanelContainer.new()
-	left.custom_minimum_size = Vector2(820, 0)
-	left.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	if _compact:
+		left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	else:
+		left.custom_minimum_size = Vector2(820, 0)
+		left.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	left.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(left)
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	left.add_child(scroll)
-	UITheme.style_scrollbar(scroll.get_v_scroll_bar(), 8)
+	UITheme.style_scrollbar(scroll.get_v_scroll_bar(), 6 if _compact else 8)
 	# Keep the option controls clear of the vertical scrollbar drawn over the scroll area.
 	var pad := MarginContainer.new()
 	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pad.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	pad.add_theme_constant_override("margin_left", 4)
-	pad.add_theme_constant_override("margin_right", 18)
+	pad.add_theme_constant_override("margin_right", 12 if _compact else 18)
 	pad.add_theme_constant_override("margin_top", 2)
 	pad.add_theme_constant_override("margin_bottom", 4)
 	scroll.add_child(pad)
@@ -98,22 +136,26 @@ func _ready() -> void:
 	root.add_child(bar)
 	var back := Button.new()
 	back.text = Loc.t("RULES_BACK")
-	back.custom_minimum_size = Vector2(110, 44)
+	back.custom_minimum_size = Vector2(0 if _compact else 110, 48 if _compact else 44)
 	back.pressed.connect(func() -> void:
 		if Net.online:
 			Net.stop()
 		App.goto(App.MENU))
 	bar.add_child(back)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.add_child(spacer)
+	if not _compact:
+		var spacer := Control.new()
+		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar.add_child(spacer)
 	var start := Button.new()
 	_start_button = start
 	start.text = Loc.t("RULES_START")
 	start.theme_type_variation = "AccentButton"
-	start.custom_minimum_size = Vector2(190, 44)
+	start.custom_minimum_size = Vector2(0 if _compact else 190, 48 if _compact else 44)
 	start.pressed.connect(_start)
 	bar.add_child(start)
+	if _compact:
+		back.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		start.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if Net.online:
 		_network_status = Label.new()
 		_network_status.theme_type_variation = "Muted"
@@ -142,7 +184,39 @@ func _heading(parent: Control, text: String) -> void:
 	parent.add_child(l)
 
 
+func _on_resized() -> void:
+	if _page_margin == null:
+		return
+	if not _compact:
+		for side in ["left", "right", "top", "bottom"]:
+			_page_margin.add_theme_constant_override("margin_" + side, 28)
+		return
+	var w := size.x
+	if w <= 0.0:
+		w = get_viewport_rect().size.x
+	var side := 12.0
+	if w > 960.0:
+		side = floorf((w - 960.0) * 0.5)
+	_page_margin.add_theme_constant_override("margin_left", int(side))
+	_page_margin.add_theme_constant_override("margin_right", int(side))
+	_page_margin.add_theme_constant_override("margin_top", 12)
+	_page_margin.add_theme_constant_override("margin_bottom", 12)
+
+
 func _row(parent: Control, text: String, ctrl: Control) -> void:
+	if _compact:
+		# Stack label above control on phones so labels never squeeze the inputs.
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 2)
+		var l := Label.new()
+		l.text = text
+		l.theme_type_variation = "ValueLabel"
+		box.add_child(l)
+		ctrl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ctrl.custom_minimum_size.y = maxf(ctrl.custom_minimum_size.y, 40.0)
+		box.add_child(ctrl)
+		parent.add_child(box)
+		return
 	var h := HBoxContainer.new()
 	var l := Label.new()
 	l.text = text
@@ -166,7 +240,7 @@ func _spin(lo: float, hi: float, step: float, suffix: String) -> SpinBox:
 
 func _build_options(opts: VBoxContainer) -> void:
 	_section(opts, Loc.t("RULES_SECTION_PRESETS"))
-	var presets := HBoxContainer.new()
+	var presets: BoxContainer = VBoxContainer.new() if _compact else HBoxContainer.new()
 	presets.add_theme_constant_override("separation", 8)
 	opts.add_child(presets)
 	var preset_defs := [
@@ -178,11 +252,16 @@ func _build_options(opts: VBoxContainer) -> void:
 		var b := Button.new()
 		b.text = Loc.t(p[0])
 		b.pressed.connect(_preset.bind(p[1], p[2], p[3], p[4]))
+		if _compact:
+			b.custom_minimum_size.y = 44
 		presets.add_child(b)
 
 	_heading(opts, Loc.t("RULES_SECTION_CLOCKS"))
 	_timed = CheckButton.new()
 	_timed.text = Loc.t("RULES_TIMED")
+	if _compact:
+		_timed.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_timed.custom_minimum_size.y = 40
 	_timed.toggled.connect(func(_on: bool) -> void: _changed())
 	opts.add_child(_timed)
 	_minutes = _spin(1, 180, 1, Loc.t("RULES_MINUTES_SUFFIX"))
@@ -211,6 +290,9 @@ func _build_options(opts: VBoxContainer) -> void:
 	for m in PVMods.of_kind("flag"):
 		var c := CheckButton.new()
 		c.text = m.title
+		if _compact:
+			c.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			c.custom_minimum_size.y = 40
 		c.toggled.connect(func(_on: bool) -> void: _changed())
 		opts.add_child(c)
 		_flag_checks[m.id] = c
@@ -232,8 +314,12 @@ func _build_options(opts: VBoxContainer) -> void:
 	_row(opts, Loc.t("RULES_ILLEGAL_LIMIT"), _illegal)
 	_auto_draws = CheckButton.new()
 	_auto_draws.text = Loc.t("RULES_AUTO_DRAWS")
+	if _compact:
+		_auto_draws.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_auto_draws.custom_minimum_size.y = 40
 	_auto_draws.toggled.connect(func(_on: bool) -> void: _changed())
 	opts.add_child(_auto_draws)
+	_on_resized()
 
 
 func _load_controls() -> void:

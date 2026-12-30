@@ -1,8 +1,10 @@
 extends Node
 ## Global app state: settings (saved to disk), current rules, language, scene changes.
+## Also detects compact/mobile displays and sets a readable logical canvas scale for them.
 
 signal settings_changed
 signal language_changed
+signal display_mode_changed
 
 const SAVE_PATH := "user://paivima_settings.cfg"
 const MENU := "res://scenes/main_menu.tscn"
@@ -11,6 +13,11 @@ const GAME := "res://scenes/game.tscn"
 const CAMPAIGN := "res://scenes/campaign.tscn"
 const LEARN := "res://scenes/learn.tscn"
 const MULTIPLAYER := "res://scenes/multiplayer.tscn"
+
+const BASE_W := 1280.0
+const BASE_H := 720.0
+const COMPACT_FONT_SCALE := 1.2    # extra theme font boost on compact screens
+const COMPACT_CSS_SCALE := 1.05   # logical unit -> CSS pixel scale on phones
 
 var settings := {
 	"volume": 0.8,
@@ -22,14 +29,28 @@ var settings := {
 	"piece_set": "standard",  # 2D piece art: standard | indic | custom
 	"piece_custom_path": "",  # image chosen for the custom 11 x 4 sheet
 	"language": "en",       # locale code (columns of localization/translations.csv)
+	"panel_zoom": 1.0,      # compact game details panel text zoom
 }
 var rules := PVRules.new()
+var compact_ui := false
+var ui_scale_factor := 1.0
+
+var _applying_display := false
 
 
 func _ready() -> void:
 	load_settings()
 	_apply_language()
 	apply_settings()
+	refresh_display_mode()
+	if not get_window().size_changed.is_connected(_on_window_size_changed):
+		get_window().size_changed.connect(_on_window_size_changed)
+
+
+func _on_window_size_changed() -> void:
+	if _applying_display:
+		return
+	refresh_display_mode()
 
 
 func load_settings() -> void:
@@ -50,6 +71,9 @@ func load_settings() -> void:
 		settings["piece_set"] = PieceIcons.SET_STANDARD
 	if not (settings["piece_custom_path"] is String):
 		settings["piece_custom_path"] = ""
+	if not (settings["panel_zoom"] is float or settings["panel_zoom"] is int):
+		settings["panel_zoom"] = 1.0
+	settings["panel_zoom"] = clampf(float(settings["panel_zoom"]), 0.85, 1.6)
 
 
 func save_settings() -> void:
@@ -97,3 +121,77 @@ func set_setting(key: String, value: Variant) -> void:
 
 func goto(path: String) -> void:
 	get_tree().change_scene_to_file(path)
+
+
+# ------------------------------------------------------------ display mode
+func is_compact() -> bool:
+	return compact_ui
+
+
+func font_scale() -> float:
+	return COMPACT_FONT_SCALE if compact_ui else 1.0
+
+
+func _is_mobile_web() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	if OS.has_feature("web_android") or OS.has_feature("web_ios"):
+		return true
+	if Engine.has_singleton("JavaScriptBridge"):
+		var v: Variant = JavaScriptBridge.eval("(function(){var u=(navigator.userAgent||'').toLowerCase();var m=navigator.maxTouchPoints||0;return /android|iphone|ipad|ipod|mobile/.test(u)||(u.indexOf('macintosh')>=0&&m>1);})()")
+		if v is bool:
+			return v
+	return false
+
+
+## CSS viewport size on web (window.innerWidth/Height), otherwise the window size.
+func _css_viewport_size() -> Vector2:
+	var ds := DisplayServer.window_get_size()
+	var w := float(ds.x)
+	var h := float(ds.y)
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var jw: Variant = JavaScriptBridge.eval("window.innerWidth || 0")
+		var jh: Variant = JavaScriptBridge.eval("window.innerHeight || 0")
+		if (jw is float or jw is int) and float(jw) > 0.0:
+			w = float(jw)
+		if (jh is float or jh is int) and float(jh) > 0.0:
+			h = float(jh)
+	return Vector2(w, h)
+
+
+## Detects phones/portrait/narrow screens. On compact displays the logical canvas is made
+## smaller (content_scale_factor) so fonts, buttons and touch targets stay readable, and
+## screens switch to compact layouts. Emits `display_mode_changed` when anything changes.
+func refresh_display_mode() -> void:
+	var win := get_window()
+	if win == null or _applying_display:
+		return
+	var css := _css_viewport_size()
+	if css.x < 1.0 or css.y < 1.0:
+		return
+	var mobile_web := _is_mobile_web()
+	var portrait := css.y > css.x * 1.05
+	var compact := mobile_web or portrait or css.x < 700.0 or css.y < 460.0
+	var factor := 1.0
+	if compact:
+		var aspect := css.x / maxf(css.y, 1.0)
+		# Natural logical size with 1280x720 + stretch aspect "expand": the base is
+		# widened or heightened so it covers the window, so the short side varies.
+		var nat_w := maxf(BASE_W, BASE_H * aspect)
+		var nat_h := maxf(BASE_H, BASE_W / aspect)
+		var nat_short := minf(nat_w, nat_h)
+		var css_short := minf(css.x, css.y)
+		# Keep logical-to-CSS scale near COMPACT_CSS_SCALE regardless of device size,
+		# so 15 logical px text renders around 16 CSS px on phones and tablets alike.
+		var desired_logical_short := clampf(css_short / COMPACT_CSS_SCALE, 320.0, 920.0)
+		factor = clampf(nat_short / desired_logical_short, 1.0, 4.5)
+	var changed := compact != compact_ui or absf(factor - ui_scale_factor) > 0.002
+	if not changed:
+		return
+	_applying_display = true
+	compact_ui = compact
+	ui_scale_factor = factor
+	if absf(win.content_scale_factor - factor) > 0.002:
+		win.content_scale_factor = factor
+	_applying_display = false
+	display_mode_changed.emit()

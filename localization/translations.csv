@@ -106,6 +106,28 @@ MULTI_ID_PLACEHOLDER,Connection ID (IP:port)
 MULTI_CONNECTING,Connecting to host…
 MULTI_WAIT_HOST,Connected. Waiting for the host to choose settings and start the match.
 MULTI_ERROR,Connection error: %s
+MULTI_WEB_NOTE,"Create a match code and send it to the other player, or enter the code they sent you. The browsers connect directly; game moves stay peer-to-peer."
+MULTI_CREATE_CODE,Create match code
+MULTI_NEW_CODE,Create a new code
+MULTI_YOUR_CODE,Your match code
+MULTI_JOIN_SECTION,Have a code from the other player?
+MULTI_CODE_PLACEHOLDER,Enter the 6-character code
+MULTI_COPY,Copy
+MULTI_PASTE,Paste
+MULTI_CLEAR,Clear
+MULTI_COPIED,Code copied to the clipboard.
+MULTI_COPY_FAILED,"Copy was blocked. Select the code above and copy it manually."
+MULTI_PASTE_FAILED,Clipboard is empty or access was blocked. Tap the field and paste manually.
+MULTI_HOST_CODE_READY,"Send this code to the other player. Waiting for them to join..."
+MULTI_LOOKING_HOST,Looking for the host...
+MULTI_ERR_ADDRESS,Enter the address as IP:port.
+MULTI_ERR_ADDRESS_INVALID,That address or port is not valid.
+MULTI_ERR_CODE,Enter the 6-character match code.
+MULTI_ERR_SIGNAL,Could not exchange connection details. Check your internet connection and try again.
+MULTI_ERR_RELAY,Could not reach the connection service. Check your internet connection and try again.
+MULTI_ERR_DISCONNECTED,The other player disconnected.
+MULTI_ERR_CONNECT_FAILED,Could not connect to the host.
+MULTI_ERR_HOST_LEFT,The host left the match.
 MULTI_SHARE_ID,"Share %s with the other player. Status: %s."
 MULTI_CONNECTED,other player connected
 MULTI_WAITING,waiting for the other player to connect
@@ -291,8 +313,13 @@ GAME_ZOOM_IN_TIP,Zoom in
 GAME_ZOOM_SLIDER_TIP,Zoom the board area (mouse wheel or pinch also zooms)
 GAME_ZOOM_FIT,Fit
 GAME_ZOOM_FIT_TIP,Show every board at once
-GAME_ZOOM_OUT_SIGN,−
+GAME_ZOOM_OUT_SIGN,-
 GAME_ZOOM_IN_SIGN,+
+GAME_LEGEND_TIP_TAP,Tap to see the colour key.
+GAME_PANEL_SHOW,Details
+GAME_PANEL_HIDE,Hide details
+GAME_PANEL_ZOOM_OUT_TIP,Smaller details text
+GAME_PANEL_ZOOM_IN_TIP,Larger details text
 GAME_FLIP_VIEW,Flip view
 GAME_FLIP_VIEW_TIP,Flip every board at once between White's and Black's side
 GAME_STATUS_INTEL,Inspecting an enemy piece. Click it again or press Cancel to close; click one of your pieces to select it.

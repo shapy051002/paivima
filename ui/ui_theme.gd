@@ -159,15 +159,18 @@ static func make_background() -> TextureRect:
 
 
 # ------------------------------------------------------------------ theme
-static func build() -> Theme:
+## `font_scale` multiplies every theme font size; compact/mobile screens pass a value
+## slightly above 1 so text stays readable on phones without changing desktop layout.
+static func build(font_scale := 1.0) -> Theme:
 	var t := Theme.new()
 	var regular := font_regular()
 	var medium := font_medium()
 	var semibold := font_semibold()
 	var bold := font_bold()
 	var display := font_display()
+	var fs := maxf(0.5, font_scale)
 	t.default_font = regular
-	t.default_font_size = 15
+	t.default_font_size = roundi(15 * fs)
 
 	t.set_color("font_color", "Label", TEXT)
 	t.set_color("default_color", "RichTextLabel", TEXT)
@@ -215,7 +218,7 @@ static func build() -> Theme:
 	# Compact primary action for the match sidebar (time travel, split, cross, confirm...).
 	t.set_type_variation("ActionButton", "Button")
 	t.set_font("font", "ActionButton", medium)
-	t.set_font_size("font_size", "ActionButton", 14)
+	t.set_font_size("font_size", "ActionButton", roundi(14 * fs))
 	t.set_stylebox("normal", "ActionButton", box(PANEL2, 8, BORDER, 1, 10, 2))
 	t.set_stylebox("hover", "ActionButton", box(PANEL3, 8, BORDER_HI, 1, 10, 2))
 	t.set_stylebox("pressed", "ActionButton", box(Color("#17100d"), 8, ACCENT, 1, 10, 2))
@@ -230,7 +233,7 @@ static func build() -> Theme:
 	# Quiet button for secondary actions (undo, random move, log expand, hover legend).
 	t.set_type_variation("GhostButton", "Button")
 	t.set_font("font", "GhostButton", medium)
-	t.set_font_size("font_size", "GhostButton", 13)
+	t.set_font_size("font_size", "GhostButton", roundi(13 * fs))
 	t.set_stylebox("normal", "GhostButton", box(Color("#1b1512"), 8, Color("#38291f"), 1, 9, 4))
 	t.set_stylebox("hover", "GhostButton", box(Color("#2a2019"), 8, BORDER_HI, 1, 9, 4))
 	t.set_stylebox("pressed", "GhostButton", box(Color("#15100d"), 8, ACCENT, 1, 9, 4))
@@ -280,17 +283,17 @@ static func build() -> Theme:
 	t.set_stylebox("embedded_border", "Window", box(PANEL, 14, BORDER_HI, 1, 14, 14))
 	t.set_font("title_font", "Window", semibold)
 	t.set_color("title_color", "Window", ACCENT)
-	t.set_font_size("title_font_size", "Window", 16)
+	t.set_font_size("title_font_size", "Window", roundi(16 * fs))
 
 	t.set_stylebox("panel", "TooltipPanel", box(PANEL2, 8, BORDER_HI, 1, 10, 6))
 	t.set_color("font_color", "TooltipLabel", TEXT)
 	t.set_font("font", "TooltipLabel", regular)
-	t.set_font_size("font_size", "TooltipLabel", 13)
+	t.set_font_size("font_size", "TooltipLabel", roundi(13 * fs))
 
 	# --- text variations
 	t.set_type_variation("TitleLabel", "Label")
 	t.set_font("font", "TitleLabel", display)
-	t.set_font_size("font_size", "TitleLabel", 76)
+	t.set_font_size("font_size", "TitleLabel", roundi(76 * fs))
 	t.set_color("font_color", "TitleLabel", TEXT)
 	t.set_color("font_shadow_color", "TitleLabel", Color(0, 0, 0, 0.55))
 	t.set_constant("shadow_offset_x", "TitleLabel", 3)
@@ -298,7 +301,7 @@ static func build() -> Theme:
 
 	t.set_type_variation("BrandLabel", "Label")
 	t.set_font("font", "BrandLabel", display)
-	t.set_font_size("font_size", "BrandLabel", 38)
+	t.set_font_size("font_size", "BrandLabel", roundi(38 * fs))
 	t.set_color("font_color", "BrandLabel", TEXT)
 	t.set_color("font_shadow_color", "BrandLabel", Color(0, 0, 0, 0.5))
 	t.set_constant("shadow_offset_x", "BrandLabel", 2)
@@ -306,7 +309,7 @@ static func build() -> Theme:
 
 	t.set_type_variation("ScreenTitle", "Label")
 	t.set_font("font", "ScreenTitle", display)
-	t.set_font_size("font_size", "ScreenTitle", 36)
+	t.set_font_size("font_size", "ScreenTitle", roundi(36 * fs))
 	t.set_color("font_color", "ScreenTitle", TEXT)
 	t.set_color("font_shadow_color", "ScreenTitle", Color(0, 0, 0, 0.5))
 	t.set_constant("shadow_offset_x", "ScreenTitle", 2)
@@ -314,31 +317,31 @@ static func build() -> Theme:
 
 	t.set_type_variation("Heading", "Label")
 	t.set_font("font", "Heading", semibold)
-	t.set_font_size("font_size", "Heading", 17)
+	t.set_font_size("font_size", "Heading", roundi(17 * fs))
 	t.set_color("font_color", "Heading", ACCENT)
 
 	t.set_type_variation("Caption", "Label")
 	t.set_font("font", "Caption", semibold)
-	t.set_font_size("font_size", "Caption", 12)
+	t.set_font_size("font_size", "Caption", roundi(12 * fs))
 	t.set_color("font_color", "Caption", MUTED)
 
 	t.set_type_variation("Muted", "Label")
 	t.set_font("font", "Muted", regular)
-	t.set_font_size("font_size", "Muted", 13)
+	t.set_font_size("font_size", "Muted", roundi(13 * fs))
 	t.set_color("font_color", "Muted", MUTED)
 
 	t.set_type_variation("ClockLabel", "Label")
 	t.set_font("font", "ClockLabel", semibold)
-	t.set_font_size("font_size", "ClockLabel", 30)
+	t.set_font_size("font_size", "ClockLabel", roundi(30 * fs))
 	t.set_color("font_color", "ClockLabel", TEXT)
 
 	t.set_type_variation("ValueLabel", "Label")
 	t.set_font("font", "ValueLabel", medium)
-	t.set_font_size("font_size", "ValueLabel", 15)
+	t.set_font_size("font_size", "ValueLabel", roundi(15 * fs))
 	t.set_color("font_color", "ValueLabel", TEXT)
 
 	t.set_type_variation("AccentValue", "Label")
 	t.set_font("font", "AccentValue", semibold)
-	t.set_font_size("font_size", "AccentValue", 15)
+	t.set_font_size("font_size", "AccentValue", roundi(15 * fs))
 	t.set_color("font_color", "AccentValue", ACCENT)
 	return t
