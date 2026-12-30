@@ -74,7 +74,7 @@ MOD_CLOCK_REWIND_DESC,Time travel also rewinds both clocks to how they were on t
 MOD_RIFT_ALERTS_TITLE,Rift alerts
 MOD_RIFT_ALERTS_DESC,Moves through a pocket dimension send a rift alert to opposing pieces on the squares they pass over (knights alert only their start and end squares).
 MOD_FOG_TITLE,Fog of war
-MOD_FOG_DESC,"Each player sees their own pocket and the neutral plane. The enemy pocket stays hidden except where a Knight, a piece inside it, or a check reveals it."
+MOD_FOG_DESC,"Each player sees their own pocket and the neutral plane. The enemy pocket stays hidden except where a Knight, a piece inside it, a check, or any square one of your pieces on the neutral plane can move into reveals it."
 RULES_DESC_BOARD,"[b]The board[/b]\nEvery game has three planes: the red [color=#ff7fa3]X[/color] pocket (White's), the neutral Y plane where the game starts, and the blue [color=#5cb4ff]Z[/color] pocket (Black's). Pieces step between Y and the pockets; only Knights jump between X and Z, and only Knights escape the enemy pocket.\n\n[b]Winning[/b]\nCheckmate or capture the enemy king on any board. Stalemate, the 75-move rule, fivefold repetition or insufficient material draw that board; the match is drawn when every board is drawn, or by agreement."
 RULES_DESC_FREEZE_DIST,ceil(turns travelled / 2)
 RULES_DESC_FREEZE_FIXED,%d of your turns

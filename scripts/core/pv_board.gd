@@ -612,6 +612,18 @@ func visible_mask(viewer: int) -> PackedByteArray:
 								break
 							nf += DX[k]
 							nr += DY[k]
+		# From the neutral plane, every enemy-pocket square a piece can legally
+		# move into is revealed to its owner.
+		for i in range(64, 128):
+			var p3 := cells[i]
+			if p3 == 0 or ((p3 >> 3) & 1) != viewer or (p3 & PV.FROZEN_MASK) != 0:
+				continue
+			var moves := PackedInt32Array()
+			gen_moves(i, moves)
+			for m in moves:
+				var dst3 := PV.mv_to(m)
+				if (dst3 >> 6) == enemy and _is_legal(m, viewer):
+					vis[dst3] = 1
 	# Whatever is giving check is always visible.
 	var ks := king_square(viewer)
 	if ks >= 0:
