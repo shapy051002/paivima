@@ -215,10 +215,11 @@ func can_start() -> bool:
 	return online and is_host and connected
 
 
-func start_match(rule_data: Dictionary) -> bool:
+func start_match(rule_data: Dictionary, host_color_choice: int = -1) -> bool:
 	if not can_start():
 		return false
-	rpc("_client_start_match", rule_data)
+	local_color = randi_range(PV.WHITE, PV.BLACK) if host_color_choice < PV.WHITE or host_color_choice > PV.BLACK else host_color_choice
+	rpc("_client_start_match", rule_data, local_color)
 	App.rules = PVRules.from_dict(rule_data)
 	App.goto(App.GAME)
 	return true
@@ -244,7 +245,7 @@ func broadcast_action(action: Dictionary) -> void:
 func _server_submit_action(action: Dictionary) -> void:
 	if not online or not is_host or multiplayer.get_remote_sender_id() != 2:
 		return
-	if int(action.get("color", -1)) != PV.BLACK:
+	if int(action.get("color", -1)) != 1 - local_color:
 		return
 	action_requested.emit(action)
 
@@ -255,9 +256,10 @@ func _client_apply_action(action: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _client_start_match(rule_data: Dictionary) -> void:
+func _client_start_match(rule_data: Dictionary, host_color: int) -> void:
 	if is_host or not online:
 		return
+	local_color = PV.BLACK if host_color == PV.WHITE else PV.WHITE
 	App.rules = PVRules.from_dict(rule_data)
 	App.goto(App.GAME)
 

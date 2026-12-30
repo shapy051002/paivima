@@ -99,12 +99,14 @@ MENU_MULTIPLAYER,Multiplayer
 MULTI_TITLE,Peer-to-peer match
 MULTI_NOTE,"Host a direct ENet match and share the connection ID, or enter the other player's IP:port. Internet hosts may need UDP port forwarding; this is a direct connection, not a relay service."
 MULTI_HOST,Host match
+MULTI_HOST_COLOR,Host plays as
+MULTI_RANDOM,Random
 MULTI_JOIN,Join match
 MULTI_ID_PLACEHOLDER,Connection ID (IP:port)
 MULTI_CONNECTING,Connecting to host…
 MULTI_WAIT_HOST,Connected. Waiting for the host to choose settings and start the match.
 MULTI_ERROR,Connection error: %s
-MULTI_SHARE_ID,"Share %s with the other player. Status: %s. Host uses White; joining player uses Black."
+MULTI_SHARE_ID,"Share %s with the other player. Status: %s."
 MULTI_CONNECTED,other player connected
 MULTI_WAITING,waiting for the other player to connect
 MENU_CAMPAIGN,Campaign
@@ -209,6 +211,8 @@ GAME_ACT_CANCEL,Cancel
 GAME_ACT_RANDOM,Random
 GAME_ACT_RANDOM_TIP,Play a random legal move (testing tool)
 GAME_ACT_UNDO,Undo
+GAME_WAIT_YOUR_TURN,Your move
+GAME_WAIT_OPPONENT,Waiting for your opponent's move
 GAME_TT_EARLIER,< Earlier
 GAME_TT_LATER,Later >
 GAME_TT_CONFIRM,Confirm time travel

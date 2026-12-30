@@ -796,6 +796,13 @@ func _first_active() -> PVGame:
 	return null
 
 
+func _has_local_turn() -> bool:
+	for g in mt.games:
+		if g.status == PVGame.ACTIVE and g.board.turn == Net.local_color:
+			return true
+	return false
+
+
 func _view_of(g: PVGame) -> BoardView:
 	return _rows[g.uid]["view"]
 
@@ -929,6 +936,9 @@ func _on_square(game: PVGame, sq: int) -> void:
 		return
 	var c := (p >> 3) & 1
 	if c == game.board.turn:
+		if Net.online and c != Net.local_color:
+			_toast(Loc.t("GAME_WAIT_OPPONENT"), "info")
+			return
 		_select(game, sq)
 		return
 	if mode == Mode.SELECTED and game == sel_game:
@@ -1441,7 +1451,10 @@ func _update_side() -> void:
 		tt_label.text = Loc.t("GAME_TT_LABEL", [tt_list[tt_idx], tt_idx + 1, tt_list.size()])
 	match mode:
 		Mode.IDLE:
-			status_label.text = ""   # no idle hint text: keeps the sidebar quiet until a piece is selected
+			if Net.online:
+				status_label.text = Loc.t("GAME_WAIT_YOUR_TURN") if _has_local_turn() else Loc.t("GAME_WAIT_OPPONENT")
+			else:
+				status_label.text = ""   # no idle hint text: keeps the sidebar quiet until a piece is selected
 		Mode.SELECTED:
 			status_label.text = Loc.t("GAME_STATUS_SELECTED")
 		Mode.CROSS:

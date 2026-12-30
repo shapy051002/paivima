@@ -17,6 +17,7 @@ var _illegal: SpinBox
 var _auto_draws: CheckButton
 var _network_status: Label
 var _start_button: Button
+var _host_color_option: OptionButton
 var _loading := true
 
 
@@ -48,6 +49,20 @@ func _ready() -> void:
 	subtitle.theme_type_variation = "Muted"
 	subtitle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head_row.add_child(subtitle)
+	if Net.online and Net.is_host:
+		var header_spacer := Control.new()
+		header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		head_row.add_child(header_spacer)
+		var color_label := Label.new()
+		color_label.text = Loc.t("MULTI_HOST_COLOR")
+		color_label.theme_type_variation = "Muted"
+		head_row.add_child(color_label)
+		_host_color_option = OptionButton.new()
+		_host_color_option.add_item(Loc.t("COLOR_WHITE"), PV.WHITE)
+		_host_color_option.add_item(Loc.t("COLOR_BLACK"), PV.BLACK)
+		_host_color_option.add_item(Loc.t("MULTI_RANDOM"), 2)
+		_host_color_option.select(2)
+		head_row.add_child(_host_color_option)
 
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -271,7 +286,8 @@ func _start() -> void:
 	App.rules = rules.clone()
 	App.save_settings()
 	if Net.online:
-		if not Net.start_match(rules.to_dict()):
+		var host_color := _host_color_option.get_selected_id() if _host_color_option != null else -1
+		if not Net.start_match(rules.to_dict(), host_color):
 			_update_network_status()
 		return
 	App.goto(App.GAME)
