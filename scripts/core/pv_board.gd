@@ -136,11 +136,86 @@ func is_check(color: int) -> bool:
 
 
 func is_attacked(by_color: int, target: int) -> bool:
+	if target < 0 or target >= PV.SQUARES:
+		return false
 	var want := by_color << 3
-	for i in PV.SQUARES:
-		var p := cells[i]
-		if p != 0 and (p & 8) == want and piece_hits(i, target):
+	var td := target >> 6
+	var tf := target & 7
+	var tr := (target >> 3) & 7
+	# Knights (same 5D offset geometry as piece_hits; the table is symmetric).
+	for i in PV.knight_targets()[target]:
+		var pk := cells[i]
+		if pk != 0 and (pk & 8) == want and (pk & 7) == PV.KNIGHT:
 			return true
+	# Kings only attack on the neutral Y plane.
+	if td == 1:
+		var ktag := PV.KING | want
+		for dr in range(-1, 2):
+			var nr := tr + dr
+			if nr < 0 or nr > 7:
+				continue
+			for df in range(-1, 2):
+				if dr == 0 and df == 0:
+					continue
+				var nf := tf + df
+				if nf < 0 or nf > 7:
+					continue
+				if (cells[64 | (nr << 3) | nf] & 15) == ktag:
+					return true
+	# Pawns: probe the squares a pawn of by_color would have to stand on.
+	var prank := tr + 2 * by_color - 1
+	if prank >= 0 and prank < 8:
+		var ptag := PV.PAWN | want
+		var base := (td << 6) | (prank << 3)
+		if tf > 0 and (cells[base | (tf - 1)] & 15) == ptag:
+			return true
+		if tf < 7 and (cells[base | (tf + 1)] & 15) == ptag:
+			return true
+		if td != 1:
+			# A pawn on Y steps straight forward into either pocket.
+			if (cells[64 | (prank << 3) | tf] & 15) == ptag:
+				return true
+		else:
+			# A pawn in its own pocket steps straight forward back to Y.
+			var own_base := ((by_color * 2) << 6) | (prank << 3)
+			if (cells[own_base | tf] & 15) == ptag:
+				return true
+	# Sliders on the same plane (first blocker stops the ray).
+	for k in 8:
+		var dx: int = DX[k]
+		var dy: int = DY[k]
+		var nf2 := tf + dx
+		var nr2 := tr + dy
+		while nf2 >= 0 and nf2 < 8 and nr2 >= 0 and nr2 < 8:
+			var ps := cells[(td << 6) | (nr2 << 3) | nf2]
+			if ps != 0:
+				if (ps & 8) == want:
+					var ts := ps & 7
+					if k < 4:
+						if ts == PV.ROOK or ts == PV.QUEEN:
+							return true
+					elif ts == PV.BISHOP or ts == PV.QUEEN:
+						return true
+				break
+			nf2 += dx
+			nr2 += dy
+	# Sliders crossing between Y and the attacker's own pocket.
+	var src_plane := 1 if td != 1 else by_color * 2
+	var straight := cells[(src_plane << 6) | (tr << 3) | tf]
+	if straight != 0 and (straight & 8) == want:
+		var st := straight & 7
+		if st == PV.ROOK or st == PV.QUEEN:
+			return true
+	for nb in [[-1, 0], [1, 0], [0, -1], [0, 1]]:
+		var nf3: int = tf + int(nb[0])
+		var nr3: int = tr + int(nb[1])
+		if nf3 < 0 or nf3 > 7 or nr3 < 0 or nr3 > 7:
+			continue
+		var pd := cells[(src_plane << 6) | (nr3 << 3) | nf3]
+		if pd != 0 and (pd & 8) == want:
+			var dt := pd & 7
+			if dt == PV.BISHOP or dt == PV.QUEEN:
+				return true
 	return false
 
 
@@ -519,10 +594,63 @@ func legal_from(src: int, out: PackedInt32Array) -> void:
 func legal_moves(color: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	var want := color << 3
+	var ks := king_square(color)
+	if ks < 0:
+		for i in PV.SQUARES:
+			var p0 := cells[i]
+			if p0 != 0 and (p0 & 8) == want:
+				legal_from(i, out)
+		return out
+	var in_check := is_attacked(1 - color, ks)
+	# When not in check, a non-king move can only expose the king by moving the first
+	# friendly blocker on a ray to an enemy slider (or by en passant, handled below).
+	var shield := {}
+	if not in_check:
+		for k in 8:
+			var dx: int = DX[k]
+			var dy: int = DY[k]
+			var nf: int = (ks & 7) + dx
+			var nr: int = ((ks >> 3) & 7) + dy
+			var first_own := -1
+			while nf >= 0 and nf < 8 and nr >= 0 and nr < 8:
+				var sq := 64 | (nr << 3) | nf
+				var pc := cells[sq]
+				if pc != 0:
+					if first_own < 0:
+						if (pc & 8) == want:
+							first_own = sq
+						else:
+							break
+					else:
+						if (pc & 8) != want:
+							var pt := pc & 7
+							if k < 4:
+								if pt == PV.ROOK or pt == PV.QUEEN:
+									shield[first_own] = true
+							elif pt == PV.BISHOP or pt == PV.QUEEN:
+								shield[first_own] = true
+						break
+				nf += dx
+				nr += dy
+	var tmp := PackedInt32Array()
 	for i in PV.SQUARES:
 		var p := cells[i]
-		if p != 0 and (p & 8) == want:
-			legal_from(i, out)
+		if p == 0 or (p & 8) != want or (p & PV.FROZEN_MASK) != 0:
+			continue
+		var t := p & 7
+		tmp.clear()
+		gen_moves(i, tmp)
+		if t == PV.KING or in_check or shield.has(i):
+			for m in tmp:
+				if _is_legal(m, color):
+					out.append(m)
+		else:
+			for m in tmp:
+				if (PV.mv_flags(m) & PV.MF_EP) != 0:
+					if _is_legal(m, color):
+						out.append(m)
+				else:
+					out.append(m)
 	return out
 
 

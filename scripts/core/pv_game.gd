@@ -41,9 +41,10 @@ var rift_alerted := -1                    # colour that received the alert
 
 var turn_started := 0.0
 var clock_running := true
+var search_mode := false      # set on bot search clones: skip UI/clocks/bookkeeping not needed by search
 
 
-func _init(p_rules: PVRules, p_uid := 1, p_board: PVBoard = null) -> void:
+func _init(p_rules: PVRules, p_uid := 1, p_board: PVBoard = null, p_light := false) -> void:
 	rules = p_rules
 	uid = p_uid
 	name = "g%d" % p_uid
@@ -54,8 +55,9 @@ func _init(p_rules: PVRules, p_uid := 1, p_board: PVBoard = null) -> void:
 		board = p_board
 	board.fog = rules.flag("fog_of_war")
 	clocks = PackedFloat64Array([rules.start_time, rules.start_time])
-	_push_snapshot()
-	_record_position()
+	if not p_light:
+		_push_snapshot()
+		_record_position()
 	turn_started = _now()
 
 
@@ -222,7 +224,7 @@ func evaluate() -> void:
 	if rules.draw_move_limit > 0 and board.halfmove >= rules.draw_move_limit:
 		status = DRAWN
 		end_reason = Loc.t("REASON_75MOVE")
-	elif rules.repetition_limit > 0 and rep.get(board.key(), 0) >= rules.repetition_limit:
+	elif not search_mode and rules.repetition_limit > 0 and rep.get(board.key(), 0) >= rules.repetition_limit:
 		status = DRAWN
 		end_reason = Loc.t("REASON_REPETITION")
 	elif board.insufficient_material():
@@ -266,18 +268,21 @@ func apply_move(m: int, elapsed_secs := -1.0, strip_sp_sq := -1) -> Dictionary:
 	var p := board.cells[from]
 	if p == 0 or ((p >> 3) & 1) != board.turn:
 		return {"ok": false, "err": Loc.t("GAME_NOT_PIECE_TURN")}
-	var legal := PackedInt32Array()
-	board.legal_from(from, legal)
-	if not legal.has(m):
-		return {"ok": false, "err": Loc.t("GAME_ILLEGAL_MOVE")}
+	if not search_mode:
+		var legal := PackedInt32Array()
+		board.legal_from(from, legal)
+		if not legal.has(m):
+			return {"ok": false, "err": Loc.t("GAME_ILLEGAL_MOVE")}
 	var mover := board.turn
-	var el := elapsed_secs if elapsed_secs >= 0.0 else elapsed()
-	_spend(mover, el)
+	if not search_mode:
+		var el := elapsed_secs if elapsed_secs >= 0.0 else elapsed()
+		_spend(mover, el)
 	var captured := board.apply_raw(m)
 	if strip_sp_sq >= 0:
 		board.cells[strip_sp_sq] &= ~PV.F_SP
 	board.tick_freeze(mover)
-	_add_increment(mover, captured != 0)
+	if not search_mode:
+		_add_increment(mover, captured != 0)
 	if (p & 7) == PV.PAWN or captured != 0:
 		board.halfmove = 0
 	else:
@@ -290,17 +295,20 @@ func apply_move(m: int, elapsed_secs := -1.0, strip_sp_sq := -1) -> Dictionary:
 	last_to = PV.mv_to(m)
 	rift_squares = PackedInt32Array()
 	rift_alerted = -1
-	if rules.flag("rift_alerts"):
-		rift_squares = _rift_squares(p, from, last_to)
-		if not rift_squares.is_empty():
-			rift_alerted = 1 - mover
+	if not search_mode:
+		if rules.flag("rift_alerts"):
+			rift_squares = _rift_squares(p, from, last_to)
+			if not rift_squares.is_empty():
+				rift_alerted = 1 - mover
 	_push_snapshot()
-	_record_position()
+	if not search_mode:
+		_record_position()
 	turn_started = _now()
 	var info := {"ok": true, "mover": mover, "captured": captured, "piece": p, "move": m,
 		"rift": rift_squares, "alerted": rift_alerted}
-	for mod in rules.active_mods():
-		mod.on_move_applied(self, info)
+	if not search_mode:
+		for mod in rules.active_mods():
+			mod.on_move_applied(self, info)
 	evaluate()
 	return info
 
@@ -376,11 +384,12 @@ func time_travel_preview(sq: int, target: int) -> PVBoard:
 
 
 func apply_time_travel(sq: int, target: int, elapsed_secs := -1.0) -> Dictionary:
-	var why := time_travel_block(sq)
-	if why != "":
-		return {"ok": false, "err": why}
-	if not time_travel_targets(sq).has(target):
-		return {"ok": false, "err": Loc.t("TT_INVALID_TARGET")}
+	if not search_mode:
+		var why := time_travel_block(sq)
+		if why != "":
+			return {"ok": false, "err": why}
+		if not time_travel_targets(sq).has(target):
+			return {"ok": false, "err": Loc.t("TT_INVALID_TARGET")}
 	var p := board.cells[sq]
 	var mover := (p >> 3) & 1
 	var el := elapsed_secs if elapsed_secs >= 0.0 else elapsed()
@@ -402,8 +411,9 @@ func apply_time_travel(sq: int, target: int, elapsed_secs := -1.0) -> Dictionary
 	board = nb
 	clocks = new_clocks
 	_push_snapshot()
-	rep = {}
-	_record_position()
+	if not search_mode:
+		rep = {}
+		_record_position()
 	last_from = -1
 	last_to = sq
 	rift_squares = PackedInt32Array()
@@ -411,7 +421,8 @@ func apply_time_travel(sq: int, target: int, elapsed_secs := -1.0) -> Dictionary
 	turn_started = _now()
 	var info := {"ok": true, "mover": mover, "from_label": from_label, "target": target,
 		"square": sq, "piece": p, "freeze": _freeze_for(target, from_label)}
-	for mod in rules.active_mods():
-		mod.on_time_travel_applied(self, info)
+	if not search_mode:
+		for mod in rules.active_mods():
+			mod.on_time_travel_applied(self, info)
 	evaluate()
 	return info

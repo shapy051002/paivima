@@ -20,6 +20,7 @@ var undo_stack: Array[Dictionary] = []
 # Pending spatial split (between creating the two boards and choosing the Rook's move on
 # each of them): {} when none, else uid / fork_uid / sq / before / m1 / m2 / mover.
 var split_pending: Dictionary = {}
+var search_mode := false      # set on bot search clones: skip undo/log/UI work during search
 
 
 func _init(p_rules: PVRules) -> void:
@@ -154,6 +155,21 @@ func _finish(p_winner: int, text: String) -> void:
 	finished.emit()
 
 
+func _check_search_result() -> void:
+	if over:
+		return
+	for g in games:
+		if g.status == PVGame.DECIDED:
+			over = true
+			winner = g.winner
+			return
+	for g in games:
+		if g.status != PVGame.DRAWN:
+			return
+	over = true
+	winner = -1
+
+
 ## Called every frame by the UI. Returns true if a clock just ran out.
 func check_timeouts() -> bool:
 	if over or not rules.timed:
@@ -234,7 +250,59 @@ func clone_for_search() -> PVMatch:
 	copy.load_net_dict(d)
 	copy.log_entries = []
 	copy.undo_stack.clear()
+	copy.search_mode = true
+	for g in copy.games:
+		(g as PVGame).search_mode = true
 	return copy
+
+
+## Lightweight snapshot used inside the bot search (no logs/clocks; search clone only).
+func _capture_search_state() -> Dictionary:
+	var saved_games: Array = []
+	for g in games:
+		saved_games.append({
+			"uid": g.uid, "board": g.board.clone(), "label": g.label,
+			"chain_prefix": g.chain_prefix, "history": g.history.duplicate(),
+			"rep": g.rep, "status": g.status, "winner": g.winner,
+			"end_reason": g.end_reason, "last_from": g.last_from, "last_to": g.last_to,
+			"rift_squares": g.rift_squares, "rift_alerted": g.rift_alerted,
+			"clock_running": g.clock_running,
+		})
+	return {
+		"games": saved_games, "global_turn": global_turn, "over": over,
+		"winner": winner, "illegal_attempts": illegal_attempts,
+		"next_uid": _next_uid, "split_pending": split_pending.duplicate(),
+	}
+
+
+## The saved snapshot is consumed once per restore (apply only mutates the live state).
+func _restore_search_state(state: Dictionary) -> void:
+	games.clear()
+	var clocks := PackedFloat64Array([1.0, 1.0])
+	for saved in state["games"]:
+		var g := PVGame.new(rules, saved["uid"], saved["board"], true)
+		g.search_mode = true
+		g.clocks = clocks
+		g.label = saved["label"]
+		g.chain_prefix = saved["chain_prefix"]
+		g.history = saved["history"]
+		g.rep = saved["rep"]
+		g.status = saved["status"]
+		g.winner = saved["winner"]
+		g.end_reason = saved["end_reason"]
+		g.last_from = saved["last_from"]
+		g.last_to = saved["last_to"]
+		g.rift_squares = saved["rift_squares"]
+		g.rift_alerted = saved["rift_alerted"]
+		g.clock_running = saved["clock_running"]
+		g.turn_started = g._now()
+		games.append(g)
+	global_turn = state["global_turn"]
+	over = state["over"]
+	winner = state["winner"]
+	illegal_attempts = state["illegal_attempts"]
+	_next_uid = state["next_uid"]
+	split_pending = state["split_pending"]
 
 
 ## Non-empty while a spatial split is waiting for its two Rook moves: other actions wait.
@@ -262,6 +330,9 @@ func _vis_for(touched_squares: Array) -> Array:
 
 
 func _add_log(text: String, mover: int, game_names: String, squares: Array) -> void:
+	if search_mode:
+		global_turn += 1
+		return
 	log_entries.append({
 		"text": text,
 		"hidden": Loc.t("LOG_HIDDEN", [global_turn, game_names, PV.color_name(mover)]),
@@ -304,9 +375,13 @@ func apply_move(game: PVGame, m: int, elapsed_secs := -1.0) -> Dictionary:
 	if lock != "":
 		return {"ok": false, "err": lock}
 	var before := game.chain()
-	var undo_before := _capture_state()
+	var undo_before := {} if search_mode else _capture_state()
 	var res := game.apply_move(m, elapsed_secs)
 	if not res["ok"]:
+		return res
+	if search_mode:
+		_add_log("", res["mover"], game.name, [])
+		_check_search_result()
 		return res
 	undo_stack.append(undo_before)
 	_add_log(_move_text(game, res, before), res["mover"], game.name, [[game, PV.mv_from(m)], [game, PV.mv_to(m)]])
@@ -318,15 +393,20 @@ func apply_move(game: PVGame, m: int, elapsed_secs := -1.0) -> Dictionary:
 
 
 func apply_time_travel(game: PVGame, sq: int, target: int, elapsed_secs := -1.0) -> Dictionary:
-	var g := _guard()
-	if g != "":
-		return {"ok": false, "err": g}
-	var lock := _split_lock()
-	if lock != "":
-		return {"ok": false, "err": lock}
-	var undo_before := _capture_state()
+	if not search_mode:
+		var g := _guard()
+		if g != "":
+			return {"ok": false, "err": g}
+		var lock := _split_lock()
+		if lock != "":
+			return {"ok": false, "err": lock}
+	var undo_before := {} if search_mode else _capture_state()
 	var res := game.apply_time_travel(sq, target, elapsed_secs)
 	if not res["ok"]:
+		return res
+	if search_mode:
+		global_turn += 1
+		_check_search_result()
 		return res
 	undo_stack.append(undo_before)
 	var text := Loc.t("LOG_TIMETRAVEL", [global_turn, game.name,
@@ -424,35 +504,39 @@ func cross_targets(game: PVGame, sq: int) -> Array:
 
 
 func apply_cross(game: PVGame, sq: int, dst_game: PVGame, dst_sq: int, elapsed_secs := -1.0) -> Dictionary:
-	var g := _guard()
-	if g != "":
-		return {"ok": false, "err": g}
-	var lock := _split_lock()
-	if lock != "":
-		return {"ok": false, "err": lock}
-	var why := cross_block_reason(game, sq)
-	if why != "":
-		return {"ok": false, "err": why}
-	var found := false
-	for tgt in cross_targets(game, sq):
-		if tgt[0] == dst_game and tgt[1] == dst_sq:
-			found = true
-			break
-	if not found:
-		return {"ok": false, "err": Loc.t("CROSS_TARGET_INVALID")}
-	var undo_before := _capture_state()
+	if not search_mode:
+		var g := _guard()
+		if g != "":
+			return {"ok": false, "err": g}
+		var lock := _split_lock()
+		if lock != "":
+			return {"ok": false, "err": lock}
+		var why := cross_block_reason(game, sq)
+		if why != "":
+			return {"ok": false, "err": why}
+		var found := false
+		for tgt in cross_targets(game, sq):
+			if tgt[0] == dst_game and tgt[1] == dst_sq:
+				found = true
+				break
+		if not found:
+			return {"ok": false, "err": Loc.t("CROSS_TARGET_INVALID")}
+	var undo_before := {} if search_mode else _capture_state()
 	var p := game.board.cells[sq]
 	var mover := (p >> 3) & 1
-	var el := elapsed_secs if elapsed_secs >= 0.0 else game.elapsed()
-	game._spend(mover, el)
 	var captured := dst_game.board.cells[dst_sq]
-	var before := game.chain()
+	var before := ""
+	if not search_mode:
+		var el := elapsed_secs if elapsed_secs >= 0.0 else game.elapsed()
+		game._spend(mover, el)
+		before = game.chain()
 	game.board.cells[sq] = 0
 	dst_game.board.cells[dst_sq] = (p | PV.F_MOVED) & ~PV.F_SP
 	dst_game.board.ep = -1
 	game.board.ep = -1
 	game.board.tick_freeze(mover)
-	game._add_increment(mover, captured != 0)
+	if not search_mode:
+		game._add_increment(mover, captured != 0)
 	game.board.halfmove = 0 if captured != 0 else game.board.halfmove + 1
 	if captured != 0:
 		dst_game.board.halfmove = 0
@@ -465,12 +549,19 @@ func apply_cross(game: PVGame, sq: int, dst_game: PVGame, dst_sq: int, elapsed_s
 	game.rift_squares = PackedInt32Array()
 	game.rift_alerted = -1
 	game._push_snapshot()
-	game._record_position()
+	if not search_mode:
+		game._record_position()
 	game.turn_started = game._now()
 	dst_game.label += 1
 	dst_game.last_from = -1
 	dst_game.last_to = dst_sq
 	dst_game._push_snapshot()
+	if search_mode:
+		global_turn += 1
+		game.evaluate()
+		dst_game.evaluate()
+		_check_search_result()
+		return {"ok": true, "mover": mover, "captured": captured}
 	dst_game._record_position()
 	var text := Loc.t("LOG_CROSS", [global_turn, game.name, before, PV.TYPE_LETTERS[p & 7].strip_edges(),
 		PV.sq_name(sq), "x" if captured != 0 else "->", dst_game.name, PV.sq_name(dst_sq), "", _clock_text(game)])
@@ -531,36 +622,42 @@ func split_block_reason(game: PVGame, sq: int) -> String:
 ## and the same side to move - and records the pending split for apply_split_move(). Nothing
 ## is logged and no board is evaluated until both split moves are chosen.
 func begin_split(game: PVGame, sq: int) -> Dictionary:
-	var g := _guard()
-	if g != "":
-		return {"ok": false, "err": g}
-	var lock := _split_lock()
-	if lock != "":
-		return {"ok": false, "err": lock}
-	var why := split_block_reason(game, sq)
-	if why != "":
-		return {"ok": false, "err": why}
-	if split_candidates(game, sq).is_empty():
-		return {"ok": false, "err": Loc.t("SPLIT_BLOCK_NO_MOVES")}
-	var undo_before := _capture_state()
-	var before := game.chain()
+	if not search_mode:
+		var g := _guard()
+		if g != "":
+			return {"ok": false, "err": g}
+		var lock := _split_lock()
+		if lock != "":
+			return {"ok": false, "err": lock}
+		var why := split_block_reason(game, sq)
+		if why != "":
+			return {"ok": false, "err": why}
+		if split_candidates(game, sq).is_empty():
+			return {"ok": false, "err": Loc.t("SPLIT_BLOCK_NO_MOVES")}
+	var undo_before := {} if search_mode else _capture_state()
+	var before := "" if search_mode else game.chain()
 	var fork := game.fork(_next_uid)
 	_next_uid += 1
+	if search_mode:
+		fork.search_mode = true
 	games.insert(games.find(game) + 1, fork)
-	_renumber()
+	if not search_mode:
+		_renumber()
 	split_pending = {"uid": game.uid, "fork_uid": fork.uid, "sq": sq, "before": before,
 		"m1": -1, "m2": -1, "mover": -1}
-	undo_stack.append(undo_before)
-	changed.emit()
+	if not search_mode:
+		undo_stack.append(undo_before)
+		changed.emit()
 	return {"ok": true, "game": game, "fork": fork}
 
 
 ## Plays the Rook's split move on one of the two pending boards. When both boards have their
 ## move the split is finalized (one SPLIT log entry, rift alerts, evaluation).
 func apply_split_move(game: PVGame, m: int, elapsed_secs := -1.0) -> Dictionary:
-	var g := _guard()
-	if g != "":
-		return {"ok": false, "err": g}
+	if not search_mode:
+		var g := _guard()
+		if g != "":
+			return {"ok": false, "err": g}
 	if split_pending.is_empty():
 		return {"ok": false, "err": Loc.t("SPLIT_NOT_PENDING")}
 	var is_first: bool = game.uid == int(split_pending["uid"])
@@ -573,7 +670,7 @@ func apply_split_move(game: PVGame, m: int, elapsed_secs := -1.0) -> Dictionary:
 	var p := game.board.cells[sq]
 	if p == 0 or (p & PV.FROZEN_MASK) != 0:
 		return {"ok": false, "err": Loc.t("SPLIT_MOVE_NOT_POSSIBLE")}
-	if not split_candidates(game, sq).has(m):
+	if not search_mode and not split_candidates(game, sq).has(m):
 		return {"ok": false, "err": Loc.t("SPLIT_MOVES_ILLEGAL")}
 	var rook_to := PV.castle_rook_to(m) if PV.castle_rook_to(m) >= 0 else PV.mv_to(m)
 	var res := game.apply_move(m, elapsed_secs, rook_to)
@@ -587,7 +684,7 @@ func apply_split_move(game: PVGame, m: int, elapsed_secs := -1.0) -> Dictionary:
 	var done: bool = int(split_pending["m1"]) >= 0 and int(split_pending["m2"]) >= 0
 	if done:
 		_finish_split()
-	else:
+	elif not search_mode:
 		changed.emit()
 	return {"ok": true, "done": done, "mover": int(res.get("mover", 0))}
 
@@ -602,6 +699,12 @@ func _finish_split() -> void:
 	var mover: int = int(split_pending["mover"])
 	split_pending = {}
 	if g1 == null or g2 == null:
+		return
+	if search_mode:
+		global_turn += 1
+		g1.evaluate()
+		g2.evaluate()
+		_check_search_result()
 		return
 	var text := Loc.t("LOG_SPLIT", [global_turn, g1.name, before, PV.sq_name(sq),
 		g1.name, PV.mv_uci(m1), g2.name, PV.mv_uci(m2), _clock_text(g1)])
@@ -634,10 +737,12 @@ func apply_split(game: PVGame, sq: int, m1: int, m2: int, _elapsed_secs := -1.0)
 	var fork: PVGame = start["fork"]
 	var r1 := apply_split_move(game, m1)
 	if not r1.get("ok", false):
-		undo()
+		if not search_mode:
+			undo()
 		return r1
 	var r2 := apply_split_move(fork, m2)
 	if not r2.get("ok", false):
-		undo()
+		if not search_mode:
+			undo()
 		return r2
 	return {"ok": true, "mover": r1.get("mover", 0), "fork": fork}
