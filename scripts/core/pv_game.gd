@@ -115,6 +115,74 @@ func _record_position() -> void:
 	rep[k] = rep.get(k, 0) + 1
 
 
+# ------------------------------------------------------- network snapshots
+static func _to_f64(raw: Variant, fallback: float) -> PackedFloat64Array:
+	var out := PackedFloat64Array()
+	if raw is PackedFloat64Array:
+		for v in raw:
+			out.append(float(v))
+	elif raw is Array:
+		for v in raw:
+			out.append(float(v))
+	else:
+		out.append(fallback)
+		out.append(fallback)
+	return out
+
+
+## Plain-data form of this game (no RefCounted/Resource objects) suitable for
+## serialising an authoritative host snapshot over RPC.
+func to_net_dict() -> Dictionary:
+	var snaps: Array = []
+	for s in history:
+		var snap: Snap = s
+		snaps.append({
+			"label": snap.label,
+			"board": (snap.board as PVBoard).to_dict(),
+			"clocks": (snap.clocks as PackedFloat64Array).duplicate(),
+		})
+	return {
+		"uid": uid, "name": name, "board": board.to_dict(),
+		"clocks": clocks.duplicate(), "label": label, "chain_prefix": chain_prefix,
+		"history": snaps, "rep": rep.duplicate(true), "status": status,
+		"winner": winner, "end_reason": end_reason, "last_from": last_from,
+		"last_to": last_to, "rift_squares": rift_squares.duplicate(),
+		"rift_alerted": rift_alerted, "clock_running": clock_running,
+		"elapsed": elapsed(),
+	}
+
+
+static func from_net_dict(p_rules: PVRules, d: Dictionary) -> PVGame:
+	var b := PVBoard.from_dict(d.get("board", {}) as Dictionary)
+	var g := PVGame.new(p_rules, int(d.get("uid", 1)), b)
+	g.name = String(d.get("name", g.name))
+	g.clocks = _to_f64(d.get("clocks", [p_rules.start_time, p_rules.start_time]), p_rules.start_time)
+	g.label = int(d.get("label", 1))
+	g.chain_prefix = String(d.get("chain_prefix", ""))
+	g.history = []
+	for entry in d.get("history", []):
+		if not (entry is Dictionary):
+			continue
+		var ed: Dictionary = entry
+		var sb := PVBoard.from_dict(ed.get("board", {}) as Dictionary)
+		var sc := _to_f64(ed.get("clocks", [p_rules.start_time, p_rules.start_time]), p_rules.start_time)
+		g.history.append(Snap.new(int(ed.get("label", 1)), sb, sc))
+	if g.history.is_empty():
+		g.history.append(Snap.new(g.label, g.board.clone(), g.clocks.duplicate()))
+	var saved_rep: Variant = d.get("rep", {})
+	g.rep = (saved_rep as Dictionary).duplicate(true) if saved_rep is Dictionary else {}
+	g.status = int(d.get("status", ACTIVE))
+	g.winner = int(d.get("winner", -1))
+	g.end_reason = String(d.get("end_reason", ""))
+	g.last_from = int(d.get("last_from", -1))
+	g.last_to = int(d.get("last_to", -1))
+	g.rift_squares = PackedInt32Array(d.get("rift_squares", PackedInt32Array()))
+	g.rift_alerted = int(d.get("rift_alerted", -1))
+	g.clock_running = bool(d.get("clock_running", true))
+	g.turn_started = g._now() - maxf(0.0, float(d.get("elapsed", 0.0)))
+	return g
+
+
 func _snap_for(target: int) -> Snap:
 	for i in range(history.size() - 1, -1, -1):
 		var s: Snap = history[i]

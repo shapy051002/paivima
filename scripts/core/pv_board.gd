@@ -53,6 +53,29 @@ func key() -> String:
 	return str(turn) + Marshalls.raw_to_base64(cells.to_byte_array())
 
 
+# ------------------------------------------------------------- snapshots
+func to_dict() -> Dictionary:
+	return {
+		"cells": cells.duplicate(), "turn": turn, "ep": ep,
+		"halfmove": halfmove, "fullmove": fullmove, "fog": fog,
+	}
+
+
+static func from_dict(d: Dictionary) -> PVBoard:
+	var b := PVBoard.new()
+	var raw: Variant = d.get("cells", null)
+	if raw is PackedInt32Array and (raw as PackedInt32Array).size() == PV.SQUARES:
+		b.cells = (raw as PackedInt32Array).duplicate()
+	else:
+		b.setup_start()
+	b.turn = int(d.get("turn", PV.WHITE))
+	b.ep = int(d.get("ep", -1))
+	b.halfmove = int(d.get("halfmove", 0))
+	b.fullmove = int(d.get("fullmove", 1))
+	b.fog = bool(d.get("fog", false))
+	return b
+
+
 # ------------------------------------------------------------- scoring
 func temporal_score(color: int) -> int:
 	var n := 0

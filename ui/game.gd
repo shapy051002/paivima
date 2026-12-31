@@ -87,6 +87,19 @@ var _btn_panel_zoom_in: Button
 var _panel_open := false
 var _font_entries: Array = []
 
+# online match sync (host is authoritative)
+const NET_AWAIT_TIMEOUT_MS := 3000
+var _net_seq := 0
+var _awaiting_host := false
+var _awaiting_since_ms := 0
+var _awaiting_sig := ""
+var _draw_offer_from := -1
+var _draw_dialog_mode := "offer"
+var _apply_err := ""
+var _heartbeat_accum := 0.0
+var _sync_request_ms := 0
+var _host_finish_sent := false
+
 
 func _ready() -> void:
 	if not OS.has_feature("web") and not bool(App.settings.get("fullscreen", false)):
@@ -103,12 +116,29 @@ func _ready() -> void:
 	if Net.online:
 		Net.action_requested.connect(_on_network_action_request)
 		Net.action_received.connect(_on_network_action_received)
+		Net.action_rejected.connect(_on_network_action_rejected)
+		Net.heartbeat_received.connect(_on_network_heartbeat)
+		Net.sync_requested.connect(_on_network_sync_requested)
+		Net.state_received.connect(_on_network_state_received)
+		Net.connection_changed.connect(_on_net_connection_changed)
 	_build_ui()
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	if not App.display_mode_changed.is_connected(_on_display_mode_changed):
 		App.display_mode_changed.connect(_on_display_mode_changed)
 	_refresh()
 	_update_log()
+	if Net.online:
+		_net_seq = 0
+		if Net.is_host:
+			call_deferred("_host_send_snapshot")
+		else:
+			var pending := Net.take_pending_sync()
+			if not pending.is_empty():
+				call_deferred("_apply_network_snapshot", pending.get("snapshot", {}),
+					int(pending.get("seq", 0)), int(pending.get("host_color", PV.WHITE)),
+					int(pending.get("guest_color", PV.BLACK)))
+			else:
+				call_deferred("_request_network_sync")
 
 
 func _on_display_mode_changed() -> void:
@@ -662,9 +692,7 @@ func _build_top_bar() -> Control:
 	draw_btn.theme_type_variation = "CompactButton"
 	draw_btn.focus_mode = Control.FOCUS_NONE
 	draw_btn.text = Loc.t("GAME_DRAW")
-	draw_btn.pressed.connect(func() -> void:
-		if not mt.over:
-			draw_dialog.popup_centered())
+	draw_btn.pressed.connect(_on_draw_pressed)
 	bar.add_child(draw_btn)
 
 	var resign := MenuButton.new()
@@ -746,11 +774,9 @@ func _build_overlays() -> void:
 	draw_dialog.title = Loc.t("DIALOG_DRAW_TITLE")
 	draw_dialog.dialog_text = Loc.t("DIALOG_DRAW_TEXT")
 	draw_dialog.ok_button_text = Loc.t("DIALOG_DRAW_OK")
-	draw_dialog.confirmed.connect(func() -> void:
-		if Net.online:
-			_submit_network_action({"type": "draw"})
-		else:
-			mt.agree_draw())
+	draw_dialog.cancel_button_text = Loc.t("DIALOG_DRAW_CANCEL")
+	draw_dialog.confirmed.connect(_on_draw_dialog_confirmed)
+	draw_dialog.canceled.connect(_on_draw_dialog_canceled)
 	add_child(draw_dialog)
 
 	resign_dialog = ConfirmationDialog.new()
@@ -1145,6 +1171,9 @@ func _on_square(game: PVGame, sq: int) -> void:
 
 func _illegal_attempt(game: PVGame, from: int, to: int) -> void:
 	_toast(game.board.explain_illegal(from, to), "bad")
+	if Net.online:
+		_submit_network_action({"type": "illegal"})
+		return
 	if mt.register_illegal(game.board.turn):
 		return
 	_update_side()
@@ -1370,20 +1399,232 @@ func _submit_network_action(action: Dictionary) -> void:
 	if not Net.online:
 		return
 	action["color"] = Net.local_color
-	Net.request_action(action)
+	if not Net.is_host:
+		if not Net.connected:
+			_toast(Net.last_error if Net.last_error != "" else Loc.t("MULTI_ERR_DISCONNECTED"), "bad")
+			return
+		var now := Time.get_ticks_msec()
+		var sig := JSON.stringify(action)
+		# A repeated tap on the same pending action is ignored until the host answers
+		# or the await timeout resyncs us, so a double-tap never sends a duplicate move.
+		if _awaiting_host and sig == _awaiting_sig:
+			return
+		_awaiting_host = true
+		_awaiting_since_ms = now
+		_awaiting_sig = sig
+	if not Net.request_action(action):
+		_awaiting_host = false
+		if Net.is_host:
+			_toast(Loc.t("GAME_ACTION_REJECTED_GENERIC"), "bad")
+
+
+func _state_hash() -> String:
+	var parts := PackedStringArray()
+	for g in mt.games:
+		parts.append("g:%d:%s:%d:%d:%d:%d:%d:%d:%d:%d:%d:%s:%d:%d:%s:%s" % [
+			g.uid, g.board.key(), g.board.turn, g.board.ep, g.board.halfmove,
+			g.board.fullmove, g.label, g.status, g.winner, g.last_from, g.last_to,
+			g.chain_prefix, g.rift_squares.size(), g.rift_alerted,
+			str(g.clock_running), g.end_reason])
+	var sp: Dictionary = mt.split_pending
+	parts.append("s:%d:%d:%d:%d:%d:%d" % [
+		int(sp.get("uid", -1)), int(sp.get("fork_uid", -1)), int(sp.get("sq", -1)),
+		int(sp.get("m1", -1)), int(sp.get("m2", -1)), int(sp.get("mover", -1))])
+	parts.append("m:%d:%d:%d:%s:%d:%d:%d:%d:%d" % [
+		mt.games.size(), mt.log_entries.size(), mt.global_turn, str(mt.over), mt.winner,
+		mt.illegal_attempts[0], mt.illegal_attempts[1], mt._next_uid, _draw_offer_from])
+	return "\n".join(parts).sha256_text()
 
 
 func _on_network_action_request(action: Dictionary) -> void:
+	var remote := bool(action.get("_remote", false))
+	action.erase("_remote")
 	var accepted := _apply_network_action(action, true)
 	if accepted:
+		action["hash"] = _state_hash()
 		Net.broadcast_action(action)
+		if mt.over:
+			_host_finish_sent = true
+		return
+	if remote:
+		Net.send_reject(_apply_err)
+	else:
+		_toast(_apply_err if _apply_err != "" else Loc.t("GAME_ACTION_REJECTED_GENERIC"), "bad")
+	if mt.over and not _host_finish_sent:
+		_host_finish_sent = true
+		_broadcast_host_finish()
 
 
 func _on_network_action_received(action: Dictionary) -> void:
-	_apply_network_action(action, false)
+	_awaiting_host = false
+	var seq := int(action.get("seq", -1))
+	if seq <= _net_seq:
+		return
+	if seq != _net_seq + 1:
+		_request_network_sync(true)
+		return
+	var ok := _apply_network_action(action, false)
+	if not ok:
+		_toast(_reject_toast_text(), "bad")
+		_request_network_sync(false)
+		return
+	_net_seq = seq
+	var expected := String(action.get("hash", ""))
+	if expected != "" and expected != _state_hash():
+		_request_network_sync(true)
+
+
+func _reject_toast_text() -> String:
+	if _apply_err != "":
+		return Loc.t("GAME_ACTION_REJECTED", [_apply_err])
+	return Loc.t("GAME_ACTION_REJECTED_GENERIC")
+
+
+func _on_network_action_rejected(reason: String) -> void:
+	_awaiting_host = false
+	if reason != "":
+		_toast(Loc.t("GAME_ACTION_REJECTED", [reason]), "bad")
+	else:
+		_toast(Loc.t("GAME_ACTION_REJECTED_GENERIC"), "bad")
+	_request_network_sync(false)
+
+
+func _request_network_sync(show_toast := false) -> void:
+	if not Net.online or Net.is_host or not Net.connected:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _sync_request_ms < 400:
+		return
+	_sync_request_ms = now
+	if show_toast:
+		_toast(Loc.t("GAME_SYNCING"), "info")
+	Net.request_sync()
+
+
+func _on_network_sync_requested() -> void:
+	if Net.is_host:
+		_host_send_snapshot()
+
+
+func _host_send_snapshot() -> void:
+	if not (Net.online and Net.is_host and Net.connected):
+		return
+	var snapshot := mt.to_net_dict()
+	snapshot["draw_offer_from"] = _draw_offer_from
+	Net.send_snapshot(snapshot, Net.action_seq, Net.local_color, 1 - Net.local_color)
+
+
+func _broadcast_host_finish() -> void:
+	if not (Net.online and Net.is_host and Net.connected):
+		return
+	var action := {"type": "finish", "winner": mt.winner, "result": mt.result_text,
+		"color": -1, "hash": _state_hash()}
+	Net.broadcast_action(action)
+
+
+func _host_broadcast_heartbeat() -> void:
+	if not (Net.online and Net.is_host and Net.connected):
+		return
+	var info: Array = []
+	for g in mt.games:
+		info.append({
+			"uid": g.uid, "clocks": g.clocks.duplicate(), "elapsed": g.elapsed(),
+			"clock_running": g.clock_running,
+		})
+	Net.broadcast_heartbeat({
+		"seq": Net.action_seq, "hash": _state_hash(), "host_color": Net.local_color,
+		"timed": rules.timed, "games": info,
+	})
+
+
+func _on_network_state_received(snapshot: Dictionary, seq: int, host_color: int, guest_color: int) -> void:
+	Net.take_pending_sync()
+	_apply_network_snapshot(snapshot, seq, host_color, guest_color)
+
+
+func _apply_network_snapshot(snapshot: Dictionary, seq: int, host_color: int, guest_color: int) -> void:
+	if Net.is_host or snapshot.is_empty() or seq < _net_seq:
+		return
+	var color_changed := guest_color in [PV.WHITE, PV.BLACK] and Net.local_color != guest_color
+	if color_changed:
+		Net.local_color = guest_color
+	if not mt.load_net_dict(snapshot):
+		_request_network_sync()
+		return
+	rules = mt.rules
+	_net_seq = seq
+	_awaiting_host = false
+	_draw_offer_from = int(snapshot.get("draw_offer_from", -1))
+	_was_check.clear()
+	if color_changed:
+		_rebuild_ui()
+	else:
+		_reset_state()
+		_refresh()
+		_update_log()
+	if not mt.over and not mt.split_pending.is_empty():
+		_resume_split_prompt()
+	if not mt.over and result_dialog != null and result_dialog.visible:
+		result_dialog.hide()
+	if not mt.over and draw_dialog != null and draw_dialog.visible and _draw_dialog_mode == "accept":
+		if _draw_offer_from < 0 or _draw_offer_from == Net.local_color:
+			_draw_dialog_mode = "offer"
+			draw_dialog.hide()
+	if not mt.over and _draw_offer_from >= 0 and _draw_offer_from != Net.local_color:
+		call_deferred("_show_draw_accept_dialog")
+	if mt.over and not result_dialog.visible:
+		call_deferred("_show_result")
+
+
+func _on_net_connection_changed() -> void:
+	if not Net.online or Net.connected or mt == null or mt.over:
+		return
+	_awaiting_host = false
+	var text := Net.last_error if Net.last_error != "" else Loc.t("MULTI_ERR_DISCONNECTED")
+	_toast(text, "bad")
+
+
+func _on_network_heartbeat(payload: Dictionary) -> void:
+	if not Net.online or Net.is_host:
+		return
+	var host_color := int(payload.get("host_color", -1))
+	if host_color in [PV.WHITE, PV.BLACK] and Net.local_color != 1 - host_color:
+		Net.local_color = 1 - host_color
+		_sync_request_ms = 0
+		_rebuild_ui()
+		_request_network_sync(true)
+		return
+	var seq := int(payload.get("seq", -1))
+	var hash := String(payload.get("hash", ""))
+	if seq != _net_seq or hash != _state_hash():
+		_request_network_sync(true)
+		return
+	if not bool(payload.get("timed", false)):
+		return
+	var entries: Variant = payload.get("games", [])
+	if not (entries is Array):
+		return
+	var changed := false
+	for entry in entries as Array:
+		if not (entry is Dictionary):
+			continue
+		var ed: Dictionary = entry
+		var g: PVGame = mt.game_by_uid(int(ed.get("uid", -1)))
+		if g == null:
+			continue
+		var cl := PVGame._to_f64(ed.get("clocks", [g.clocks[0], g.clocks[1]]), g.clocks[0])
+		if cl.size() != 2:
+			continue
+		g.clocks = cl
+		g.turn_started = g._now() - maxf(0.0, float(ed.get("elapsed", 0.0)))
+		g.clock_running = bool(ed.get("clock_running", g.clock_running))
+		changed = true
+	if changed:
+		_update_clocks()
 
 
 func _apply_network_action(action: Dictionary, authoritative: bool) -> bool:
+	_apply_err = ""
 	var kind := String(action.get("type", ""))
 	var actor := int(action.get("color", -1))
 	var g: PVGame = mt.game_by_uid(int(action.get("uid", -1)))
@@ -1440,10 +1681,28 @@ func _apply_network_action(action: Dictionary, authoritative: bool) -> bool:
 			if original == null or original_sq < 0 or ((original.board.cells[original_sq] >> 3) & 1) != actor:
 				return false
 			res = {"ok": mt.cancel_split()}
-		"draw":
-			if mt.over:
+		"illegal":
+			if mt.over or actor not in [PV.WHITE, PV.BLACK]:
 				return false
+			var ended := mt.register_illegal(actor)
+			if not ended:
+				mt.changed.emit()
+			res = {"ok": true}
+		"draw_offer":
+			if mt.over or _draw_offer_from >= 0 or actor not in [PV.WHITE, PV.BLACK]:
+				return false
+			_draw_offer_from = actor
+			res = {"ok": true}
+		"draw_accept":
+			if mt.over or _draw_offer_from < 0 or actor == _draw_offer_from or actor not in [PV.WHITE, PV.BLACK]:
+				return false
+			_draw_offer_from = -1
 			mt.agree_draw()
+			res = {"ok": true}
+		"draw_decline":
+			if _draw_offer_from < 0 or actor == _draw_offer_from or actor not in [PV.WHITE, PV.BLACK]:
+				return false
+			_draw_offer_from = -1
 			res = {"ok": true}
 		"resign":
 			if mt.over or actor not in [PV.WHITE, PV.BLACK]:
@@ -1451,14 +1710,17 @@ func _apply_network_action(action: Dictionary, authoritative: bool) -> bool:
 			mt.resign(actor)
 			res = {"ok": true}
 		"finish":
-			if authoritative or mt.over:
+			if authoritative:
 				return false
-			mt._finish(int(action.get("winner", -1)), String(action.get("result", "Match ended.")))
+			mt.over = false
+			mt._finish(int(action.get("winner", -1)), String(action.get("result", Loc.t("MATCH_OVER"))))
 			mt.changed.emit()
-			return true
+			res = {"ok": true}
 		_:
 			return false
 	if not bool(res.get("ok", false)):
+		var err_text := String(res.get("err", ""))
+		_apply_err = err_text
 		return false
 	if kind == "cancel_split":
 		_reset_state()
@@ -1470,7 +1732,71 @@ func _apply_network_action(action: Dictionary, authoritative: bool) -> bool:
 		_toast(Loc.t("TOAST_TT_DONE", [res.get("target", 0)]), "good")
 	elif kind == "split_move" and authoritative:
 		_resume_split_prompt()
+	elif kind == "draw_offer":
+		if actor == Net.local_color:
+			_toast(Loc.t("TOAST_DRAW_OFFERED"), "info")
+		else:
+			_toast(Loc.t("TOAST_DRAW_OFFER_RECEIVED"), "info")
+			_show_draw_accept_dialog()
+	elif kind == "draw_decline":
+		_toast(Loc.t("TOAST_DRAW_DECLINED"), "info")
 	return true
+
+
+func _on_draw_pressed() -> void:
+	if mt.over:
+		return
+	if Net.online:
+		if _draw_offer_from >= 0 and _draw_offer_from != Net.local_color:
+			_show_draw_accept_dialog()
+		elif _draw_offer_from == Net.local_color:
+			_toast(Loc.t("TOAST_DRAW_OFFERED"), "info")
+		else:
+			_show_draw_offer_dialog()
+		return
+	_draw_dialog_mode = "offline"
+	draw_dialog.title = Loc.t("DIALOG_DRAW_TITLE")
+	draw_dialog.dialog_text = Loc.t("DIALOG_DRAW_TEXT")
+	draw_dialog.ok_button_text = Loc.t("DIALOG_DRAW_OK")
+	draw_dialog.cancel_button_text = Loc.t("DIALOG_DRAW_CANCEL")
+	draw_dialog.popup_centered()
+
+
+func _show_draw_offer_dialog() -> void:
+	_draw_dialog_mode = "offer"
+	draw_dialog.title = Loc.t("DIALOG_DRAW_OFFER_TITLE")
+	draw_dialog.dialog_text = Loc.t("DIALOG_DRAW_OFFER_TEXT")
+	draw_dialog.ok_button_text = Loc.t("DIALOG_DRAW_OFFER_OK")
+	draw_dialog.cancel_button_text = Loc.t("DIALOG_DRAW_CANCEL")
+	draw_dialog.popup_centered()
+
+
+func _show_draw_accept_dialog() -> void:
+	if draw_dialog.visible and _draw_dialog_mode == "accept":
+		return
+	if draw_dialog.visible:
+		_draw_dialog_mode = "offer"
+		draw_dialog.hide()
+	_draw_dialog_mode = "accept"
+	draw_dialog.title = Loc.t("DIALOG_DRAW_ACCEPT_TITLE")
+	draw_dialog.dialog_text = Loc.t("DIALOG_DRAW_ACCEPT_TEXT")
+	draw_dialog.ok_button_text = Loc.t("DIALOG_DRAW_ACCEPT_OK")
+	draw_dialog.cancel_button_text = Loc.t("DIALOG_DRAW_DECLINE")
+	draw_dialog.popup_centered()
+
+
+func _on_draw_dialog_confirmed() -> void:
+	if _draw_dialog_mode == "offline":
+		mt.agree_draw()
+	elif _draw_dialog_mode == "accept":
+		_submit_network_action({"type": "draw_accept"})
+	else:
+		_submit_network_action({"type": "draw_offer"})
+
+
+func _on_draw_dialog_canceled() -> void:
+	if _draw_dialog_mode == "accept" and Net.online and not mt.over:
+		_submit_network_action({"type": "draw_decline"})
 
 
 func _random_move() -> void:
@@ -1812,8 +2138,17 @@ func _process(delta: float) -> void:
 	if _clock_accum >= 0.1:
 		_clock_accum = 0.0
 		if not Net.online or Net.is_host:
-			var was_over := mt.over
 			mt.check_timeouts()
-			if Net.online and Net.is_host and not was_over and mt.over:
-				Net.broadcast_action({"type": "finish", "winner": mt.winner, "result": mt.result_text})
+			if Net.online and Net.is_host and mt.over and not _host_finish_sent:
+				_host_finish_sent = true
+				_broadcast_host_finish()
 		_update_clocks()
+	if Net.online and not Net.is_host and _awaiting_host:
+		if Time.get_ticks_msec() - _awaiting_since_ms > NET_AWAIT_TIMEOUT_MS:
+			_awaiting_host = false
+			_request_network_sync(true)
+	if Net.online and Net.is_host and Net.connected:
+		_heartbeat_accum += delta
+		if _heartbeat_accum >= 1.0:
+			_heartbeat_accum = 0.0
+			_host_broadcast_heartbeat()

@@ -332,3 +332,17 @@ SPLIT_WRONG_BOARD,That move does not belong to either of the two split boards.
 SPLIT_MOVE_ALREADY_DONE,This split board already has its Rook move.
 SPLIT_MOVE_NOT_POSSIBLE,The Rook can no longer split from this square.
 TOAST_SPLIT_CANCELLED,Split cancelled: the single board is back.
+GAME_ACTION_REJECTED,Move not applied: %s
+GAME_ACTION_REJECTED_GENERIC,Move not applied. The board was refreshed.
+GAME_SYNCING,Syncing with the host…
+TOAST_DRAW_OFFERED,Draw offered to your opponent.
+TOAST_DRAW_OFFER_RECEIVED,Your opponent offers a draw.
+TOAST_DRAW_DECLINED,Draw offer declined.
+DIALOG_DRAW_OFFER_TITLE,Offer draw
+DIALOG_DRAW_OFFER_TEXT,Offer a draw to your opponent?
+DIALOG_DRAW_OFFER_OK,Offer draw
+DIALOG_DRAW_ACCEPT_TITLE,Draw offered
+DIALOG_DRAW_ACCEPT_TEXT,Your opponent offers a draw. Accept?
+DIALOG_DRAW_ACCEPT_OK,Accept draw
+DIALOG_DRAW_DECLINE,Decline
+DIALOG_DRAW_CANCEL,Cancel

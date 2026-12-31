@@ -7,9 +7,15 @@ extends Node
 signal connection_changed
 signal action_requested(action: Dictionary)
 signal action_received(action: Dictionary)
+signal action_rejected(reason: String)
+signal heartbeat_received(payload: Dictionary)
+signal sync_requested
+signal state_received(snapshot: Dictionary, seq: int, host_color: int, guest_color: int)
 
 const DEFAULT_PORT := 24567
 const MAX_CLIENTS := 1
+const SNAPSHOT_CHUNK_BYTES := 12000
+const MAX_SNAPSHOT_BYTES := 8 * 1024 * 1024
 
 # ---- web one-code signaling (MQTT 3.1.1 over WebSocket)
 const MQTT_URL := "wss://broker.emqx.io:8084/mqtt"
@@ -34,6 +40,15 @@ var local_color := PV.WHITE
 var connected := false
 var connection_id := ""
 var last_error := ""
+## Host-assigned sequence number of the last authoritative match action.
+var action_seq := 0
+var _pending_sync: Dictionary = {}
+var _sync_send_tid := 0
+var _sync_recv_tid := -1
+var _sync_recv_total := 0
+var _sync_recv_have := 0
+var _sync_recv_chunks: Array = []
+var _sync_recv_meta: Dictionary = {}
 var _rtc_peer: WebRTCPeerConnection
 var _rtc_candidates: Array[Dictionary] = []
 var _rtc_description_type := ""
@@ -130,7 +145,19 @@ func stop() -> void:
 	local_color = PV.WHITE
 	connected = false
 	connection_id = ""
+	_reset_game_state()
 	connection_changed.emit()
+
+
+func _reset_game_state() -> void:
+	action_seq = 0
+	_pending_sync = {}
+	_sync_send_tid = 0
+	_sync_recv_tid = -1
+	_sync_recv_total = 0
+	_sync_recv_have = 0
+	_sync_recv_chunks = []
+	_sync_recv_meta = {}
 
 
 # ============================================================ web one-code WebRTC
@@ -652,27 +679,82 @@ func can_start() -> bool:
 func start_match(rule_data: Dictionary, host_color_choice: int = -1) -> bool:
 	if not can_start():
 		return false
+	_reset_game_state()
 	local_color = randi_range(PV.WHITE, PV.BLACK) if host_color_choice < PV.WHITE or host_color_choice > PV.BLACK else host_color_choice
-	rpc("_client_start_match", rule_data, local_color)
+	var guest_color := 1 - local_color
+	rpc("_client_start_match", rule_data, local_color, guest_color)
 	App.rules = PVRules.from_dict(rule_data)
 	App.goto(App.GAME)
 	return true
 
 
-func request_action(action: Dictionary) -> void:
+## Sends one local action to the match authority. Returns false when offline or
+## when the action is not for this peer's colour.
+func request_action(action: Dictionary) -> bool:
 	if not online:
-		return
+		return false
 	if int(action.get("color", -1)) != local_color:
-		return
+		return false
 	if is_host:
 		action_requested.emit(action)
-	else:
-		rpc_id(1, "_server_submit_action", action)
+		return true
+	if not connected:
+		return false
+	rpc_id(1, "_server_submit_action", action)
+	return true
 
 
-func broadcast_action(action: Dictionary) -> void:
+## Broadcasts an accepted host action with the next authoritative sequence number.
+func broadcast_action(action: Dictionary) -> bool:
+	if not (online and is_host and connected):
+		return false
+	action_seq += 1
+	action["seq"] = action_seq
+	rpc("_client_apply_action", action)
+	return true
+
+
+func send_reject(reason: String) -> void:
 	if online and is_host and connected:
-		rpc("_client_apply_action", action)
+		rpc("_client_action_rejected", reason)
+
+
+func request_sync() -> void:
+	if online and not is_host and connected:
+		rpc_id(1, "_server_request_sync")
+
+
+func broadcast_heartbeat(payload: Dictionary) -> void:
+	if online and is_host and connected:
+		rpc("_client_heartbeat", payload)
+
+
+## Sends a compressed snapshot in ordered chunks so it stays below WebRTC's
+## per-message size limit even for long games with several parallel boards.
+func send_snapshot(snapshot: Dictionary, seq: int, host_color: int, guest_color: int) -> void:
+	if not (online and is_host and connected):
+		return
+	var raw := var_to_bytes(snapshot)
+	var comp := raw.compress(FileAccess.COMPRESSION_GZIP)
+	var z := 1
+	if comp.is_empty():
+		comp = raw
+		z = 0
+	var payload := PackedByteArray([z])
+	payload.append_array(comp)
+	var total := maxi(1, int(ceil(float(payload.size()) / float(SNAPSHOT_CHUNK_BYTES))))
+	_sync_send_tid += 1
+	for i in total:
+		var start := i * SNAPSHOT_CHUNK_BYTES
+		var chunk := payload.slice(start, mini(start + SNAPSHOT_CHUNK_BYTES, payload.size()))
+		rpc("_client_sync_chunk", _sync_send_tid, i, total, seq, host_color, guest_color, chunk)
+
+
+## Returns and clears a snapshot that arrived before the game screen was ready.
+func take_pending_sync() -> Dictionary:
+	var out := _pending_sync
+	_pending_sync = {}
+	return out
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -680,8 +762,17 @@ func _server_submit_action(action: Dictionary) -> void:
 	if not online or not is_host or multiplayer.get_remote_sender_id() != 2:
 		return
 	if int(action.get("color", -1)) != 1 - local_color:
+		send_reject(Loc.t("GAME_ACTION_REJECTED_GENERIC"))
 		return
+	action["_remote"] = true
 	action_requested.emit(action)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _server_request_sync() -> void:
+	if not online or not is_host or multiplayer.get_remote_sender_id() != 2:
+		return
+	sync_requested.emit()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -690,10 +781,74 @@ func _client_apply_action(action: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _client_start_match(rule_data: Dictionary, host_color: int) -> void:
+func _client_action_rejected(reason: String) -> void:
+	action_rejected.emit(reason)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _client_heartbeat(payload: Dictionary) -> void:
+	heartbeat_received.emit(payload)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _client_sync_chunk(tid: int, index: int, total: int, seq: int,
+		host_color: int, guest_color: int, chunk: PackedByteArray) -> void:
+	if is_host or not online or total <= 0 or index < 0 or index >= total:
+		return
+	if tid != _sync_recv_tid:
+		_sync_recv_tid = tid
+		_sync_recv_total = total
+		_sync_recv_have = 0
+		_sync_recv_chunks = []
+		_sync_recv_chunks.resize(total)
+		_sync_recv_meta = {"seq": seq, "host_color": host_color, "guest_color": guest_color}
+	if total != _sync_recv_total:
+		return
+	if _sync_recv_chunks[index] is PackedByteArray:
+		return
+	_sync_recv_chunks[index] = chunk
+	_sync_recv_have += 1
+	if _sync_recv_have < _sync_recv_total:
+		return
+	var payload := PackedByteArray()
+	for part in _sync_recv_chunks:
+		if not (part is PackedByteArray):
+			return
+		payload.append_array(part)
+	var meta := _sync_recv_meta
+	_sync_recv_tid = -1
+	_sync_recv_total = 0
+	_sync_recv_have = 0
+	_sync_recv_chunks = []
+	_sync_recv_meta = {}
+	if payload.size() < 2 or (payload[0] != 0 and payload[0] != 1):
+		return
+	var raw := payload.slice(1)
+	var bytes: PackedByteArray
+	if payload[0] == 1:
+		bytes = raw.decompress(MAX_SNAPSHOT_BYTES, FileAccess.COMPRESSION_GZIP)
+	else:
+		bytes = raw
+	if bytes.is_empty():
+		return
+	var decoded: Variant = bytes_to_var(bytes)
+	if not (decoded is Dictionary):
+		return
+	var snap := decoded as Dictionary
+	_pending_sync = {
+		"snapshot": snap, "seq": int(meta.get("seq", 0)),
+		"host_color": int(meta.get("host_color", PV.WHITE)),
+		"guest_color": int(meta.get("guest_color", PV.BLACK)),
+	}
+	state_received.emit(snap, int(meta.get("seq", 0)),
+		int(meta.get("host_color", PV.WHITE)), int(meta.get("guest_color", PV.BLACK)))
+
+
+@rpc("authority", "call_remote", "reliable")
+func _client_start_match(rule_data: Dictionary, host_color: int, guest_color: int) -> void:
 	if is_host or not online:
 		return
-	local_color = PV.BLACK if host_color == PV.WHITE else PV.WHITE
+	local_color = PV.BLACK if guest_color == PV.BLACK else PV.WHITE
 	App.rules = PVRules.from_dict(rule_data)
 	App.goto(App.GAME)
 
@@ -704,10 +859,14 @@ func _on_peer_connected(id: int) -> void:
 
 
 func _on_peer_disconnected(id: int) -> void:
-	if is_host and id == 2:
-		connected = false
-		last_error = Loc.t("MULTI_ERR_DISCONNECTED")
-		connection_changed.emit()
+	if not online:
+		return
+	var remote_id := 2 if is_host else 1
+	if id != remote_id:
+		return
+	connected = false
+	last_error = Loc.t("MULTI_ERR_DISCONNECTED" if is_host else "MULTI_ERR_HOST_LEFT")
+	connection_changed.emit()
 
 
 func _on_connected_to_server() -> void:

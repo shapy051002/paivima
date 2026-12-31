@@ -96,6 +96,51 @@ func undo() -> bool:
 	return true
 
 
+# ------------------------------------------------------- network snapshots
+## Plain-data snapshot of the complete match for host -> guest resync.
+func to_net_dict() -> Dictionary:
+	var saved_games: Array = []
+	for g in games:
+		saved_games.append((g as PVGame).to_net_dict())
+	return {
+		"rules": rules.to_dict(), "games": saved_games,
+		"log_entries": log_entries.duplicate(true), "global_turn": global_turn,
+		"over": over, "winner": winner, "result_text": result_text,
+		"illegal_attempts": illegal_attempts.duplicate(), "next_uid": _next_uid,
+		"split_pending": split_pending.duplicate(true),
+	}
+
+
+## Replaces this match with an authoritative snapshot. Undo history is local-only,
+## so the online guest keeps an empty undo stack.
+func load_net_dict(d: Dictionary) -> bool:
+	var gs: Variant = d.get("games", null)
+	if not (gs is Array) or (gs as Array).is_empty():
+		return false
+	var rule_data: Variant = d.get("rules", null)
+	if rule_data is Dictionary:
+		rules = PVRules.from_dict(rule_data as Dictionary)
+	var loaded: Array = []
+	for entry in gs as Array:
+		if not (entry is Dictionary):
+			return false
+		loaded.append(PVGame.from_net_dict(rules, entry as Dictionary))
+	games = loaded
+	var logs: Variant = d.get("log_entries", [])
+	log_entries = (logs as Array).duplicate(true) if logs is Array else []
+	global_turn = int(d.get("global_turn", 1))
+	over = bool(d.get("over", false))
+	winner = int(d.get("winner", -1))
+	result_text = String(d.get("result_text", ""))
+	var ill: Variant = d.get("illegal_attempts", [0, 0])
+	illegal_attempts = (ill as Array).duplicate() if ill is Array else [0, 0]
+	_next_uid = int(d.get("next_uid", 2))
+	var sp: Variant = d.get("split_pending", {})
+	split_pending = (sp as Dictionary).duplicate(true) if sp is Dictionary else {}
+	undo_stack.clear()
+	return true
+
+
 # ------------------------------------------------------------------ results
 func _finish(p_winner: int, text: String) -> void:
 	if over:

@@ -2,7 +2,7 @@ name: Export and deploy Paivima Web
 
 on:
   push:
-    branches: [pvp]
+    branches: [pvp-v2]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout pvp
+      - name: Checkout pvp-v2
         uses: actions/checkout@v4
 
       - name: Install Godot 4.6.3 and web export templates
