@@ -99,6 +99,10 @@ var _apply_err := ""
 var _heartbeat_accum := 0.0
 var _sync_request_ms := 0
 var _host_finish_sent := false
+# local bot opponent (never used online)
+var _bot: BotDirector = null
+var _bot_view_override := -1
+var _suppress_bot := false
 
 
 func _ready() -> void:
@@ -113,6 +117,11 @@ func _ready() -> void:
 	mt.changed.connect(_on_changed)
 	mt.rift_felt.connect(_on_rift)
 	mt.finished.connect(_on_finished)
+	if not Net.online:
+		var director := BotDirector.new()
+		director.setup_from_settings()
+		if director.enabled:
+			_bot = director
 	if Net.online:
 		Net.action_requested.connect(_on_network_action_request)
 		Net.action_received.connect(_on_network_action_received)
@@ -127,6 +136,7 @@ func _ready() -> void:
 		App.display_mode_changed.connect(_on_display_mode_changed)
 	_refresh()
 	_update_log()
+	_schedule_bot()
 	if Net.online:
 		_net_seq = 0
 		if Net.is_host:
@@ -995,16 +1005,32 @@ func _update_board_nav() -> void:
 func _viewer() -> int:
 	if Net.online:
 		return Net.local_color
+	if _bot != null and _bot.enabled:
+		if _bot_view_override >= 0:
+			return _bot_view_override
+		return _bot.human_color()
 	return PV.BLACK if String(App.settings.get("pov", "white")) == "black" else PV.WHITE
 
 
 func _on_flip_view() -> void:
 	if Net.online:
 		return
+	if _bot != null and _bot.enabled:
+		_bot_view_override = 1 - _viewer()
+		_refresh()
+		_update_log()
+		return
 	var next := "white" if _viewer() == PV.BLACK else "black"
 	App.set_setting("pov", next)
 	_refresh()
 	_update_log()
+
+
+func _schedule_bot() -> void:
+	if _suppress_bot or _bot == null or not _bot.enabled:
+		return
+	if _bot.has_turn(mt):
+		_bot.schedule(mt)
 
 
 func _first_active() -> PVGame:
@@ -1072,6 +1098,7 @@ func _on_changed() -> void:
 	# always shows its prompt, including when a pending state is restored.
 	if not mt.over and not mt.split_pending.is_empty():
 		_resume_split_prompt()
+	_schedule_bot()
 
 
 func _on_rift(game: PVGame, squares: PackedInt32Array, alerted: int) -> void:
@@ -1159,6 +1186,9 @@ func _on_square(game: PVGame, sq: int) -> void:
 	if c == game.board.turn:
 		if Net.online and c != Net.local_color:
 			_toast(Loc.t("GAME_WAIT_OPPONENT"), "info")
+			return
+		if _bot != null and _bot.enabled and c == _bot.bot_color:
+			_toast(Loc.t("TOAST_BOT_TURN"), "info")
 			return
 		_select(game, sq)
 		return
@@ -1384,7 +1414,7 @@ func _split_choose(m: int) -> void:
 
 func _on_cross_pressed() -> void:
 	if sel_game == null or sel_sq < 0:
-		_toast(Loc.t("TOAST_SELECT_BQ"), "info")
+		_toast(Loc.t("TOAST_SELECT_RB"), "info")
 		return
 	var why := mt.cross_block_reason(sel_game, sel_sq)
 	if why != "":
@@ -1819,6 +1849,18 @@ func _undo_move() -> void:
 	if Net.online or mt.over or mt.undo_stack.is_empty():
 		return
 	_reset_state()
+	if _bot != null and _bot.enabled:
+		_suppress_bot = true
+		_bot.cancel()
+		mt.undo()
+		# If that restored a position where the bot is to move, also undo the human move
+		# that prompted the bot's reply so the player is back in control.
+		while _bot.has_turn(mt) and not mt.undo_stack.is_empty():
+			mt.undo()
+		_suppress_bot = false
+		_bot.cancel()
+		_schedule_bot()
+		return
 	mt.undo()
 
 
@@ -1974,6 +2016,11 @@ func _update_side() -> void:
 		Mode.IDLE:
 			if Net.online:
 				status_label.text = Loc.t("GAME_WAIT_YOUR_TURN") if _has_local_turn() else Loc.t("GAME_WAIT_OPPONENT")
+			elif _bot != null and _bot.enabled:
+				if _bot.has_turn(mt):
+					status_label.text = Loc.t("GAME_BOT_THINKING", [_bot.difficulty_title()])
+				else:
+					status_label.text = Loc.t("GAME_WAIT_YOUR_TURN")
 			else:
 				status_label.text = ""   # no idle hint text: keeps the sidebar quiet until a piece is selected
 		Mode.SELECTED:
@@ -2021,8 +2068,8 @@ func _update_selection_info() -> void:
 		lines.append(Loc.t("GAME_SEL_TEMPORAL", [Loc.t("GAME_SEL_YES") if (p & PV.F_TT) != 0 else Loc.t("GAME_SEL_USED")]))
 	if t == PV.ROOK or t == PV.QUEEN:
 		lines.append(Loc.t("GAME_SEL_SPATIAL", [Loc.t("GAME_SEL_YES") if (p & PV.F_SP) != 0 else Loc.t("GAME_SEL_USED")]))
-		if not cross_list.is_empty():
-			lines.append(Loc.t("GAME_SEL_CROSS", [cross_list.size()]))
+	if not cross_list.is_empty():
+		lines.append(Loc.t("GAME_SEL_CROSS", [cross_list.size()]))
 	if (p & PV.FROZEN_MASK) != 0:
 		lines.append(Loc.t("GAME_SEL_FROZEN", [PV.frozen_turns(p)]))
 	sel_info.text = "\n".join(lines)
@@ -2134,6 +2181,18 @@ func _update_log() -> void:
 
 
 func _process(delta: float) -> void:
+	if _bot != null and _bot.enabled and not Net.online:
+		if _bot.has_turn(mt):
+			if not _bot.is_scheduled():
+				_bot.schedule(mt)
+		else:
+			_bot.cancel()
+		var acted: Dictionary = _bot.tick(mt)
+		if acted.is_empty() and _bot.last_error != "":
+			var err := _bot.last_error
+			_bot.last_error = ""
+			if err == "apply_failed":
+				_toast(Loc.t("TOAST_BOT_MOVE_FAILED"), "bad")
 	_clock_accum += delta
 	if _clock_accum >= 0.1:
 		_clock_accum = 0.0

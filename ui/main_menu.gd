@@ -13,6 +13,12 @@ var _piece_file_dialog: FileDialog
 var _piece_sample_dialog: AcceptDialog
 var _compact := false
 var _page_margin: MarginContainer
+var _dev_only_row: Control
+var _diff_overlay: Control
+var _diff_fields: Dictionary = {}
+var _diff_predicted: Label
+var _diff_message: Label
+var _diff_list: VBoxContainer
 
 
 func _ready() -> void:
@@ -53,6 +59,7 @@ func _ready() -> void:
 		_build_desktop_menu()
 
 	_build_settings()
+	_build_diff_editor()
 	_overlay.visible = false
 	_layout_art()
 	call_deferred("_layout_art")
@@ -339,15 +346,36 @@ func _build_settings() -> void:
 	_section(v, Loc.t("SETTINGS_SECTION_GAMEPLAY"))
 	_toggle(v, Loc.t("SETTINGS_SHOW_LOG"), "show_log")
 	_toggle(v, Loc.t("SETTINGS_ANIMATIONS"), "animations")
-	_toggle(v, Loc.t("SETTINGS_DEV_TOOLS"), "dev_tools")
+	var dev_check := CheckButton.new()
+	dev_check.text = Loc.t("SETTINGS_DEV_TOOLS")
+	if _compact:
+		dev_check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		dev_check.custom_minimum_size.y = 40
+	dev_check.button_pressed = bool(App.settings["dev_tools"])
+	v.add_child(dev_check)
+	var dev_row := HBoxContainer.new()
+	dev_row.add_theme_constant_override("separation", 8)
+	v.add_child(dev_row)
+	var diff_btn := Button.new()
+	diff_btn.text = Loc.t("SETTINGS_CUSTOM_DIFF_OPEN")
+	diff_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	diff_btn.custom_minimum_size.y = 44 if _compact else 0
+	diff_btn.pressed.connect(_open_diff_editor)
+	dev_row.add_child(diff_btn)
+	_dev_only_row = dev_row
+	dev_row.visible = bool(App.settings["dev_tools"])
+	dev_check.toggled.connect(func(on: bool) -> void:
+		App.set_setting("dev_tools", on)
+		if _dev_only_row != null:
+			_dev_only_row.visible = on)
 
 	_section(v, Loc.t("SETTINGS_PIECE_ART"))
 	var piece_set := OptionButton.new()
 	piece_set.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var piece_set_ids := [PieceIcons.SET_STANDARD, PieceIcons.SET_INDIC, PieceIcons.SET_CUSTOM]
-	var piece_set_labels := ["Standard", "Indic", "Custom 11×4 sheet"]
+	var piece_set_ids: Array = PieceIcons.SETS
+	var piece_set_keys := ["PIECE_SET_STANDARD", "PIECE_SET_ORIGINAL", "PIECE_SET_INDIC", "PIECE_SET_CUSTOM"]
 	for i in piece_set_ids.size():
-		piece_set.add_item(piece_set_labels[i], i)
+		piece_set.add_item(Loc.t(piece_set_keys[i]) if i < piece_set_keys.size() else str(piece_set_ids[i]), i)
 	piece_set.select(maxi(0, piece_set_ids.find(String(App.settings["piece_set"]))))
 	piece_set.item_selected.connect(func(i: int) -> void: App.set_setting("piece_set", piece_set_ids[i]))
 	_add_option_row(v, Loc.t("SETTINGS_PIECE_SET"), piece_set)
@@ -445,6 +473,316 @@ func _open_piece_file_dialog() -> void:
 func _show_piece_sample() -> void:
 	if _piece_sample_dialog != null:
 		_piece_sample_dialog.popup_centered()
+
+
+# --------------------------------------------------- custom bot difficulty editor
+func _build_diff_editor() -> void:
+	_diff_overlay = Control.new()
+	_diff_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_diff_overlay.visible = false
+	add_child(_diff_overlay)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.03, 0.05, 0.78)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_diff_overlay.add_child(dim)
+	var margin := MarginContainer.new()
+	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var m := 10 if _compact else 24
+	margin.add_theme_constant_override("margin_left", m)
+	margin.add_theme_constant_override("margin_right", m)
+	margin.add_theme_constant_override("margin_top", m)
+	margin.add_theme_constant_override("margin_bottom", m)
+	_diff_overlay.add_child(margin)
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if not _compact:
+		panel.custom_minimum_size = Vector2(680, 0)
+		margin.add_child(panel)
+	else:
+		margin.add_child(panel)
+	# Desktop: center a fixed-width panel instead of stretching across the whole screen.
+	var holder := CenterContainer.new()
+	holder.set_anchors_preset(Control.PRESET_FULL_RECT)
+	if not _compact:
+		margin.remove_child(panel)
+		holder.add_child(panel)
+		panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		panel.custom_minimum_size = Vector2(680, 640)
+		_diff_overlay.add_child(holder)
+		var dim_index := _diff_overlay.get_children().find(dim)
+		_diff_overlay.move_child(holder, dim_index + 1)
+	else:
+		# Compact: panel fills the margin and scrolls inside.
+		pass
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	if not _compact:
+		scroll.custom_minimum_size = Vector2(680, 640)
+	panel.add_child(scroll)
+	UITheme.style_scrollbar(scroll.get_v_scroll_bar(), 6 if _compact else 8)
+	var pad := MarginContainer.new()
+	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pad.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pad.add_theme_constant_override("margin_left", 14)
+	pad.add_theme_constant_override("margin_right", 16)
+	pad.add_theme_constant_override("margin_top", 12)
+	pad.add_theme_constant_override("margin_bottom", 12)
+	scroll.add_child(pad)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 8)
+	pad.add_child(v)
+	var head := Label.new()
+	head.text = Loc.t("SETTINGS_CUSTOM_DIFF_TITLE")
+	head.theme_type_variation = "ScreenTitle"
+	head.add_theme_font_size_override("font_size", 26)
+	v.add_child(head)
+	var note := Label.new()
+	note.text = Loc.t("SETTINGS_CUSTOM_DIFF_NOTE")
+	note.theme_type_variation = "Muted"
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(note)
+
+	var name_edit := LineEdit.new()
+	name_edit.placeholder_text = Loc.t("DEV_DIFF_NAME_PLACEHOLDER")
+	name_edit.max_length = 32
+	name_edit.text_changed.connect(func(_t: String) -> void: _show_diff_message("", false))
+	_diff_fields["name"] = name_edit
+	_add_option_row(v, Loc.t("DEV_DIFF_NAME"), name_edit)
+
+	_section(v, Loc.t("DEV_DIFF_HEURISTIC"))
+	var weight_defs := [
+		["material", "DEV_DIFF_WEIGHT_MATERIAL", 1.0],
+		["center", "DEV_DIFF_WEIGHT_CENTER", PVBot.DEFAULT_CENTER_WEIGHT],
+		["king_safety", "DEV_DIFF_WEIGHT_KING", 0.25],
+		["mobility", "DEV_DIFF_WEIGHT_MOBILITY", 0.12],
+		["temporal", "DEV_DIFF_WEIGHT_TEMPORAL", 0.12],
+		["spatial", "DEV_DIFF_WEIGHT_SPATIAL", 0.12],
+		["pocket", "DEV_DIFF_WEIGHT_POCKET", 0.08],
+	]
+	for wd in weight_defs:
+		_diff_spin_row(v, String(wd[1]), "w_" + String(wd[0]), 0.0, 5.0, 0.01, float(wd[2]))
+
+	_section(v, Loc.t("DEV_DIFF_SEARCH"))
+	_diff_spin_row(v, "DEV_DIFF_MAX_DEPTH", "max_depth", 1, PVBot.MAX_DEPTH, 1, 2)
+	_diff_spin_row(v, "DEV_DIFF_TIME_MS", "time_ms", 50, PVBot.MAX_TIME_MS, 50, 300)
+	_diff_spin_row(v, "DEV_DIFF_MAX_NODES", "max_nodes", 200, PVBot.MAX_NODES, 100, 5000)
+	_diff_spin_row(v, "DEV_DIFF_RANDOMNESS", "randomness", 0.0, 1.0, 0.05, 0.0)
+	_diff_check_row(v, "DEV_DIFF_QUIESCENCE", "quiescence", false)
+	_diff_spin_row(v, "DEV_DIFF_QUIESCENCE_DEPTH", "quiescence_depth", 0, 3, 1, 1)
+	_diff_check_row(v, "DEV_DIFF_MULTIBOARD", "multiboard", true)
+
+	_diff_predicted = Label.new()
+	_diff_predicted.theme_type_variation = "ValueLabel"
+	v.add_child(_diff_predicted)
+	_diff_message = Label.new()
+	_diff_message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_diff_message)
+	var save_btn := Button.new()
+	save_btn.text = Loc.t("DEV_DIFF_SAVE")
+	save_btn.theme_type_variation = "AccentButton"
+	save_btn.custom_minimum_size.y = 44
+	save_btn.pressed.connect(_save_diff)
+	v.add_child(save_btn)
+
+	_section(v, Loc.t("DEV_DIFF_SAVED_LIST"))
+	_diff_list = VBoxContainer.new()
+	_diff_list.add_theme_constant_override("separation", 6)
+	v.add_child(_diff_list)
+	var close_row := HBoxContainer.new()
+	close_row.add_theme_constant_override("separation", 8)
+	v.add_child(close_row)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	close_row.add_child(spacer)
+	var close_btn := Button.new()
+	close_btn.text = Loc.t("SETTINGS_CLOSE")
+	close_btn.pressed.connect(func() -> void: _diff_overlay.visible = false)
+	close_row.add_child(close_btn)
+
+
+func _diff_spin_row(parent: Control, label_key: String, field: String, lo: float, hi: float, step: float, value: float) -> void:
+	var sb := SpinBox.new()
+	sb.min_value = lo
+	sb.max_value = hi
+	sb.step = step
+	sb.value = value
+	sb.custom_minimum_size.x = 110 if not _compact else 0
+	sb.value_changed.connect(func(_v: float) -> void: _update_diff_predicted())
+	_diff_fields[field] = sb
+	_add_option_row(parent, Loc.t(label_key), sb)
+
+
+func _diff_check_row(parent: Control, label_key: String, field: String, value: bool) -> void:
+	var cb := CheckButton.new()
+	cb.text = Loc.t(label_key)
+	cb.button_pressed = value
+	cb.toggled.connect(func(_on: bool) -> void: _update_diff_predicted())
+	_diff_fields[field] = cb
+	parent.add_child(cb)
+
+
+func _open_diff_editor() -> void:
+	if _diff_overlay == null:
+		return
+	var template: Dictionary = PVBot.base_difficulties()[1]
+	for key in ["max_depth", "time_ms", "max_nodes", "randomness", "quiescence_depth"]:
+		if _diff_fields.has(key):
+			(_diff_fields[key] as SpinBox).set_value_no_signal(float(template.get(key, 0)))
+	for key in ["quiescence", "multiboard"]:
+		if _diff_fields.has(key):
+			(_diff_fields[key] as CheckButton).set_pressed_no_signal(bool(template.get(key, false)))
+	var weights: Dictionary = template.get("weights", PVBot.default_weights())
+	for wk in PVBot.WEIGHT_KEYS:
+		if _diff_fields.has("w_" + String(wk)):
+			(_diff_fields["w_" + String(wk)] as SpinBox).set_value_no_signal(float(weights.get(wk, 0.0)))
+	if _diff_fields.has("name"):
+		(_diff_fields["name"] as LineEdit).text = ""
+	_show_diff_message("", false)
+	_update_diff_predicted()
+	_rebuild_diff_list()
+	_diff_overlay.visible = true
+
+
+func _collect_diff_config() -> Dictionary:
+	var weights := {}
+	for key in PVBot.WEIGHT_KEYS:
+		var sb: SpinBox = _diff_fields.get("w_" + String(key), null)
+		weights[key] = sb.value if sb != null else 0.0
+	return {
+		"name": (_diff_fields["name"] as LineEdit).text if _diff_fields.has("name") else "",
+		"max_depth": int((_diff_fields["max_depth"] as SpinBox).value),
+		"time_ms": int((_diff_fields["time_ms"] as SpinBox).value),
+		"max_nodes": int((_diff_fields["max_nodes"] as SpinBox).value),
+		"randomness": float((_diff_fields["randomness"] as SpinBox).value),
+		"quiescence": (_diff_fields["quiescence"] as CheckButton).button_pressed,
+		"quiescence_depth": int((_diff_fields["quiescence_depth"] as SpinBox).value),
+		"multiboard": (_diff_fields["multiboard"] as CheckButton).button_pressed,
+		"weights": weights,
+	}
+
+
+func _update_diff_predicted() -> void:
+	if _diff_predicted == null or _diff_fields.is_empty():
+		return
+	var predicted: int = PVBot.estimate_compute_ms(_collect_diff_config())
+	_diff_predicted.text = Loc.t("DEV_DIFF_PREDICTED", [predicted, PVBot.MAX_PREDICTED_MS])
+	_diff_predicted.add_theme_color_override("font_color",
+		Color("#ff8a8a") if predicted > PVBot.MAX_PREDICTED_MS else Color("#b9a88f"))
+
+
+func _show_diff_message(text: String, bad: bool) -> void:
+	if _diff_message == null:
+		return
+	_diff_message.text = text
+	_diff_message.add_theme_color_override("font_color",
+		Color("#ff8a8a") if bad else Color("#8fd3ff"))
+
+
+func _save_diff() -> void:
+	var cfg := _collect_diff_config()
+	var res: Dictionary = PVBot.validate_config(cfg)
+	if not bool(res.get("ok", false)):
+		var key := String(res.get("error_key", ""))
+		var msg := Loc.t(key)
+		if key == "DEV_DIFF_ERR_TIME_HIGH":
+			msg = Loc.t(key, [int(res.get("predicted_ms", 0)), PVBot.MAX_PREDICTED_MS])
+		_show_diff_message(msg, true)
+		return
+	var name_text := String(cfg["name"]).strip_edges()
+	cfg["name"] = name_text
+	var slug := ""
+	var lowered := name_text.to_lower()
+	for i in lowered.length():
+		var ch := lowered[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9"):
+			slug += ch
+		elif ch == " " or ch == "-" or ch == "_":
+			slug += "_"
+	if slug == "":
+		slug = "custom"
+	var base_id := "custom_" + slug
+	var existing: Array = App.settings.get("custom_difficulties", [])
+	var custom_id := base_id
+	var suffix := 2
+	while PVBot.DIFFICULTY_IDS.has(custom_id) or _custom_id_exists(existing, custom_id):
+		custom_id = "%s_%d" % [base_id, suffix]
+		suffix += 1
+	cfg["id"] = custom_id
+	cfg["title_key"] = ""
+	var list: Array = existing.duplicate(true)
+	list.append(cfg)
+	App.set_setting("custom_difficulties", list)
+	App.set_setting("bot_difficulty", custom_id)
+	_show_diff_message(Loc.t("DEV_DIFF_SAVED", [name_text]), false)
+	_rebuild_diff_list()
+
+
+func _custom_id_exists(list: Array, id: String) -> bool:
+	for entry in list:
+		if entry is Dictionary and String((entry as Dictionary).get("id", "")) == id:
+			return true
+	return false
+
+
+func _use_custom_diff(id: String) -> void:
+	if not PVBot.is_selectable(id, App.settings.get("custom_difficulties", [])):
+		return
+	App.set_setting("bot_difficulty", id)
+	_show_diff_message(Loc.t("DEV_DIFF_USING", [PVBot.difficulty_title(PVBot.find_difficulty(id, App.settings.get("custom_difficulties", [])))]), false)
+	_rebuild_diff_list()
+
+
+func _delete_custom_diff(id: String) -> void:
+	var list: Array = []
+	for entry in App.settings.get("custom_difficulties", []):
+		if entry is Dictionary and String((entry as Dictionary).get("id", "")) == id:
+			continue
+		list.append((entry as Dictionary).duplicate(true))
+	App.set_setting("custom_difficulties", list)
+	if String(App.settings.get("bot_difficulty", "normal")) == id:
+		App.set_setting("bot_difficulty", "normal")
+	_show_diff_message(Loc.t("DEV_DIFF_DELETED"), false)
+	_rebuild_diff_list()
+
+
+func _rebuild_diff_list() -> void:
+	if _diff_list == null:
+		return
+	for c in _diff_list.get_children():
+		_diff_list.remove_child(c)
+		c.queue_free()
+	var entries: Array = PVBot.sanitize_custom_list(App.settings.get("custom_difficulties", []))
+	var current := String(App.settings.get("bot_difficulty", "normal"))
+	if entries.is_empty():
+		var none := Label.new()
+		none.text = Loc.t("DEV_DIFF_SAVED_NONE")
+		none.theme_type_variation = "Muted"
+		_diff_list.add_child(none)
+		return
+	for entry in entries:
+		var cfg: Dictionary = entry
+		var id := String(cfg.get("id", ""))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		var lbl := Label.new()
+		var mark := " *" if id == current else ""
+		lbl.text = Loc.t("DEV_DIFF_ROW", [String(cfg.get("name", "")), mark,
+			int(cfg.get("max_depth", 1)), int(cfg.get("time_ms", 300)), int(cfg.get("max_nodes", 1000))])
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.clip_text = true
+		row.add_child(lbl)
+		var use_btn := Button.new()
+		use_btn.text = Loc.t("DEV_DIFF_USE")
+		use_btn.pressed.connect(_use_custom_diff.bind(id))
+		row.add_child(use_btn)
+		var del_btn := Button.new()
+		del_btn.text = Loc.t("DEV_DIFF_DELETE")
+		del_btn.pressed.connect(_delete_custom_diff.bind(id))
+		row.add_child(del_btn)
+		_diff_list.add_child(row)
 
 
 func _add_option_row(parent: Control, text: String, option: Control) -> void:

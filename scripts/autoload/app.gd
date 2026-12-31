@@ -25,11 +25,15 @@ var settings := {
 	"show_log": true,       # the move log panel on the game screen
 	"pov": "white",         # global board orientation for every board: white | black
 	"animations": true,
-	"dev_tools": false,     # shows test buttons such as "Random move"
-	"piece_set": "standard",  # 2D piece art: standard | indic | custom
-	"piece_custom_path": "",  # image chosen for the custom 11 x 4 sheet
+	"dev_tools": false,     # shows test buttons and the custom bot difficulty editor
+	"piece_set": "standard",  # 2D piece art: standard | original | indic | custom
+	"piece_custom_path": "",  # image chosen for the custom 11 x 4 / 11 x 2 sheet
 	"language": "en",       # locale code (columns of localization/translations.csv)
 	"panel_zoom": 1.0,      # compact game details panel text zoom
+	"bot_enabled": false,   # local match against the heuristic bot (never used online)
+	"bot_player_color": "white",  # human colour in a local bot match: white | black
+	"bot_difficulty": "normal",   # selected bot difficulty id (base or custom)
+	"custom_difficulties": [],    # developer-created bot difficulty configs
 }
 var rules := PVRules.new()
 var compact_ui := false
@@ -74,6 +78,13 @@ func load_settings() -> void:
 	if not (settings["panel_zoom"] is float or settings["panel_zoom"] is int):
 		settings["panel_zoom"] = 1.0
 	settings["panel_zoom"] = clampf(float(settings["panel_zoom"]), 0.85, 1.6)
+	settings["bot_enabled"] = bool(settings["bot_enabled"])
+	if String(settings["bot_player_color"]) != "black":
+		settings["bot_player_color"] = "white"
+	settings["custom_difficulties"] = PVBot.sanitize_custom_list(settings["custom_difficulties"])
+	var diff_id := String(settings["bot_difficulty"])
+	if not PVBot.is_selectable(diff_id, settings["custom_difficulties"]):
+		settings["bot_difficulty"] = "normal"
 
 
 func save_settings() -> void:

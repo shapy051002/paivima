@@ -221,6 +221,22 @@ func _guard() -> String:
 	return ""
 
 
+## Copy used by the heuristic bot: timed clocks are disabled so search never depends on
+## wall-clock remaining time, and the log/undo history is cleared to keep cloning cheap.
+## Board timelines (history) are kept intact because time travel needs them.
+func clone_for_search() -> PVMatch:
+	var d := to_net_dict()
+	var rd: Dictionary = (d.get("rules", {}) as Dictionary).duplicate(true)
+	rd["timed"] = false
+	d["rules"] = rd
+	d["log_entries"] = []
+	var copy := PVMatch.new(PVRules.from_dict(rd))
+	copy.load_net_dict(d)
+	copy.log_entries = []
+	copy.undo_stack.clear()
+	return copy
+
+
 ## Non-empty while a spatial split is waiting for its two Rook moves: other actions wait.
 func _split_lock() -> String:
 	if split_pending.is_empty():
@@ -333,8 +349,8 @@ func cross_block_reason(game: PVGame, sq: int) -> String:
 	if ((p >> 3) & 1) != game.board.turn:
 		return Loc.t("CROSS_BLOCK_NOT_TURN", [PV.color_name(game.board.turn)])
 	var t := p & 7
-	if t != PV.BISHOP and t != PV.QUEEN:
-		return Loc.t("CROSS_BLOCK_ONLY_RQ")
+	if t != PV.ROOK and t != PV.BISHOP:
+		return Loc.t("CROSS_BLOCK_ONLY_RB")
 	if (sq >> 6) != 1:
 		return Loc.t("CROSS_BLOCK_Y_ONLY")
 	if (p & PV.FROZEN_MASK) != 0:
@@ -349,15 +365,17 @@ func cross_block_reason(game: PVGame, sq: int) -> String:
 
 
 ## Reachable squares on other boards: Array of [PVGame, square].
-## A spatially potent Bishop or Queen in Y slides across the seams between touching boards as
-## if their ranks were continuous. Bishops move diagonally across seams; Queens move in all
-## eight directions. Rays pass empty squares and stop at the first piece; an enemy piece can
-## be captured. A destination on the source board is handled as an ordinary move and keeps SP.
+## A spatially potent Rook or Bishop in Y slides across the seams between touching boards as
+## if their ranks were continuous. Rooks move orthogonally across seams; Bishops move
+## diagonally across seams. Queens never cross boards (they keep spatial score/potency for
+## splits and the spatial heuristic). Rays pass empty squares and stop at the first piece;
+## an enemy piece can be captured. A destination on the source board is handled as an
+## ordinary move and keeps SP.
 func cross_targets(game: PVGame, sq: int) -> Array:
 	var out: Array = []
 	var p := game.board.cells[sq]
 	var t := p & 7
-	if (sq >> 6) != 1 or (t != PV.BISHOP and t != PV.QUEEN) or (p & PV.F_SP) == 0 or (p & PV.FROZEN_MASK) != 0:
+	if (sq >> 6) != 1 or (t != PV.ROOK and t != PV.BISHOP) or (p & PV.F_SP) == 0 or (p & PV.FROZEN_MASK) != 0:
 		return out
 	var c := (p >> 3) & 1
 	# leaving the board must not expose your own king
@@ -371,11 +389,13 @@ func cross_targets(game: PVGame, sq: int) -> Array:
 	var r0 := (sq >> 3) & 7
 	var total_files := games.size() * 8
 	var start_gx := idx * 8 + (sq & 7)
-	# Bishops continue diagonally; Queens continue orthogonally and diagonally.
+	# Rooks continue orthogonally; Bishops continue diagonally. On the unrolled strip a
+	# horizontal Rook ray or a diagonal Bishop ray can cross into adjacent boards.
 	var dirs: Array = []
-	if t == PV.QUEEN:
+	if t == PV.ROOK:
 		dirs.append_array([[-1, 0], [1, 0], [0, -1], [0, 1]])
-	dirs.append_array([[-1, -1], [-1, 1], [1, -1], [1, 1]])
+	else:
+		dirs.append_array([[-1, -1], [-1, 1], [1, -1], [1, 1]])
 	for dir in dirs:
 		var df: int = dir[0]
 		var dr: int = dir[1]

@@ -18,6 +18,13 @@ var _auto_draws: CheckButton
 var _network_status: Label
 var _start_button: Button
 var _host_color_option: OptionButton
+var _opponent_opt: OptionButton
+var _bot_diff_opt: OptionButton
+var _bot_color_opt: OptionButton
+var _bot_diff_row: Control
+var _bot_color_row: Control
+var _bot_hint: Label
+var _bot_diff_ids: Array = []
 var _loading := true
 var _compact := false
 var _page_margin: MarginContainer
@@ -203,7 +210,7 @@ func _on_resized() -> void:
 	_page_margin.add_theme_constant_override("margin_bottom", 12)
 
 
-func _row(parent: Control, text: String, ctrl: Control) -> void:
+func _row(parent: Control, text: String, ctrl: Control) -> Control:
 	if _compact:
 		# Stack label above control on phones so labels never squeeze the inputs.
 		var box := VBoxContainer.new()
@@ -216,7 +223,7 @@ func _row(parent: Control, text: String, ctrl: Control) -> void:
 		ctrl.custom_minimum_size.y = maxf(ctrl.custom_minimum_size.y, 40.0)
 		box.add_child(ctrl)
 		parent.add_child(box)
-		return
+		return box
 	var h := HBoxContainer.new()
 	var l := Label.new()
 	l.text = text
@@ -226,6 +233,7 @@ func _row(parent: Control, text: String, ctrl: Control) -> void:
 	ctrl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(ctrl)
 	parent.add_child(h)
+	return h
 
 
 func _spin(lo: float, hi: float, step: float, suffix: String) -> SpinBox:
@@ -255,6 +263,37 @@ func _build_options(opts: VBoxContainer) -> void:
 		if _compact:
 			b.custom_minimum_size.y = 44
 		presets.add_child(b)
+
+	if not Net.online:
+		_heading(opts, Loc.t("RULES_SECTION_OPPONENT"))
+		_opponent_opt = OptionButton.new()
+		_opponent_opt.add_item(Loc.t("RULES_OPPONENT_HUMAN"), 0)
+		_opponent_opt.add_item(Loc.t("RULES_OPPONENT_BOT"), 1)
+		_opponent_opt.item_selected.connect(func(_i: int) -> void: _on_opponent_changed())
+		_row(opts, Loc.t("RULES_OPPONENT"), _opponent_opt)
+
+		_bot_diff_opt = OptionButton.new()
+		var custom: Variant = App.settings.get("custom_difficulties", [])
+		for entry in PVBot.all_difficulties(custom):
+			var cfg: Dictionary = entry
+			_bot_diff_ids.append(String(cfg.get("id", "normal")))
+			_bot_diff_opt.add_item(PVBot.difficulty_title(cfg))
+		_bot_diff_opt.item_selected.connect(func(i: int) -> void:
+			if i >= 0 and i < _bot_diff_ids.size():
+				App.set_setting("bot_difficulty", String(_bot_diff_ids[i])))
+		_bot_diff_row = _row(opts, Loc.t("RULES_BOT_DIFFICULTY"), _bot_diff_opt)
+
+		_bot_color_opt = OptionButton.new()
+		_bot_color_opt.add_item(Loc.t("COLOR_WHITE"), PV.WHITE)
+		_bot_color_opt.add_item(Loc.t("COLOR_BLACK"), PV.BLACK)
+		_bot_color_opt.item_selected.connect(func(_i: int) -> void:
+			App.set_setting("bot_player_color", "black" if _bot_color_opt.get_selected_id() == PV.BLACK else "white"))
+		_bot_color_row = _row(opts, Loc.t("RULES_BOT_PLAY_AS"), _bot_color_opt)
+		_bot_hint = Label.new()
+		_bot_hint.text = Loc.t("RULES_BOT_HINT")
+		_bot_hint.theme_type_variation = "Muted"
+		_bot_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		opts.add_child(_bot_hint)
 
 	_heading(opts, Loc.t("RULES_SECTION_CLOCKS"))
 	_timed = CheckButton.new()
@@ -322,7 +361,38 @@ func _build_options(opts: VBoxContainer) -> void:
 	_on_resized()
 
 
+func _on_opponent_changed() -> void:
+	if _opponent_opt == null:
+		return
+	App.set_setting("bot_enabled", _opponent_opt.get_selected_id() == 1)
+	_update_bot_visibility()
+
+
+func _update_bot_visibility() -> void:
+	if _opponent_opt == null:
+		return
+	var show_bot := _opponent_opt.get_selected_id() == 1
+	if _bot_diff_row != null:
+		_bot_diff_row.visible = show_bot
+	if _bot_color_row != null:
+		_bot_color_row.visible = show_bot
+	if _bot_hint != null:
+		_bot_hint.visible = show_bot
+
+
 func _load_controls() -> void:
+	if _opponent_opt != null:
+		_opponent_opt.select(1 if bool(App.settings.get("bot_enabled", false)) else 0)
+		if _bot_diff_opt != null:
+			var current_id := String(App.settings.get("bot_difficulty", "normal"))
+			var idx := _bot_diff_ids.find(current_id)
+			if idx < 0:
+				idx = _bot_diff_ids.find("normal")
+			_bot_diff_opt.select(maxi(0, idx))
+		if _bot_color_opt != null:
+			var human_black := String(App.settings.get("bot_player_color", "white")) == "black"
+			_bot_color_opt.select(1 if human_black else 0)
+		_update_bot_visibility()
 	_timed.button_pressed = rules.timed
 	_minutes.value = rules.start_time / 60.0
 	_inc.value = rules.increment

@@ -7,23 +7,31 @@ extends RefCounted
 ##    (columns King, Queen, Bishop, Knight, Rook, Pawn; top row White outline, bottom row
 ##    Black filled) with a baked checkerboard background. The background is keyed out when
 ##    the sheet is loaded: the outline row gets a marble fill, the filled row keeps its
-##    marble details, and every piece keeps its relative size and baseline.
-##  - "indic": the 22 hand-drawn icons under res://assets/pieces/minimal/indic/.
+##    marble details, and every piece keeps its relative size and baseline. Temporal /
+##    spatial semantic columns get a painted green temporal badge, violet spatial badge (or
+##    both badges on the combined Queen) so power states stay readable on the base icons.
+##  - "original": the original 11 x 4 Indic sprites assets/pieces/r0..r3_c0..c10.png
+##    (rows 0-1 Black views, rows 2-3 White views).
+##  - "indic": the 22 hand-drawn minimalist icons under res://assets/pieces/minimal/indic/.
 ##  - "custom": a user image laid out as 11 columns x 4 rows (the layout of the original
-##    sprites r0..r3): columns c0..c10 = pawn, knight, bishop (temporal), bishop, rook
-##    (spatial), rook, queen (both), queen (temporal), queen (spatial), queen, king;
-##    rows 1-2 are the two Black views, rows 3-4 the two White views. The game uses row 1
-##    for Black and row 3 for White. Opaque images have their plain background keyed out.
+##    sprites r0..r3) or 11 columns x 2 rows (one row per colour): columns c0..c10 = pawn,
+##    knight, bishop (temporal), bishop, rook (spatial), rook, queen (both), queen
+##    (temporal), queen (spatial), queen, king; top row Black, white row index 2 (4-row)
+##    or 1 (2-row). Opaque images have their plain background keyed out.
 ##
 ## Textures are cached; `invalidate()` (called by App.apply_settings()) makes the next
 ## `texture()` call rebuild them.
 
 const SET_STANDARD := "standard"
+const SET_ORIGINAL := "original"
 const SET_INDIC := "indic"
 const SET_CUSTOM := "custom"
-const SETS := [SET_STANDARD, SET_INDIC, SET_CUSTOM]
+const SETS := [SET_STANDARD, SET_ORIGINAL, SET_INDIC, SET_CUSTOM]
 
 const STANDARD_SHEET := "res://assets/standard/standard_2d_icons.jpg"
+const ORIGINAL_PATH := "res://assets/pieces/r%d_c%d.png"
+const ORIGINAL_BLACK_ROW := 0
+const ORIGINAL_WHITE_ROW := 2
 const INDIC_DIR := "res://assets/pieces/minimal/indic/"
 const INDIC_BLACK_DIR := "brown"
 const INDIC_WHITE_DIR := "marble"
@@ -41,6 +49,15 @@ const CUSTOM_MAX_CELL := 256       # custom cells are downscaled to this many px
 
 # Semantic column (0..10) -> column of the 6 x 2 standard sheet.
 const _STD_COLUMN := [5, 3, 2, 2, 4, 4, 1, 1, 1, 1, 0]
+# Semantic columns that represent a power state on the standard sheet:
+# column -> [temporal, spatial].
+const _STD_POWER_MARKS := {
+	2: [true, false],   # bishop with temporal power
+	4: [false, true],   # rook with spatial potency
+	6: [true, true],    # queen with both powers
+	7: [true, false],   # queen with temporal power only
+	8: [false, true],   # queen with spatial potency only
+}
 const _STD_COLS := 6
 const _STD_ROWS := 2
 const _STD_MERGE_GAP := 8
@@ -50,6 +67,8 @@ const _CANVAS_PAD := 10
 
 const _INK := Color(0.110, 0.082, 0.071)
 const _MARBLE := Color(0.961, 0.929, 0.875)
+const _TEMPORAL_TINT := Color(0.373, 0.878, 0.541)   # UI temporal green
+const _SPATIAL_TINT := Color(0.624, 0.400, 0.847)    # UI spatial violet
 const _BG_TOL := 0.13              # custom opaque sheets: border colour key tolerance
 
 static var _loaded_key := ""
@@ -119,6 +138,11 @@ static func _setting(key: String, fallback: String) -> String:
 ## {"black": Array[Texture2D] (11), "white": Array[Texture2D] (11), "error": String,
 ##  "used": String}. A failed custom sheet reports its error and falls back to standard.
 static func build_set(set_id: String, custom_path: String = "") -> Dictionary:
+	if set_id == SET_ORIGINAL:
+		var orig := _build_original()
+		if not (orig.get("black", []) as Array).is_empty():
+			return {"black": orig["black"], "white": orig["white"], "error": "", "used": SET_ORIGINAL}
+		return _fallback("Original Indic sprites could not be loaded.")
 	if set_id == SET_INDIC:
 		var ind := _build_indic()
 		if not (ind.get("black", []) as Array).is_empty():
@@ -148,6 +172,25 @@ static func _build_indic() -> Dictionary:
 	for i in COLS:
 		black.append(load(INDIC_DIR + INDIC_BLACK_DIR + "/" + INDIC_FILES[i]))
 		white.append(load(INDIC_DIR + INDIC_WHITE_DIR + "/" + INDIC_FILES[i]))
+	return {"black": black, "white": white}
+
+
+## Original 44-sprite art: 11 semantic columns per colour, using the first Black view
+## (row 0) and the first White view (row 2).
+static func _build_original() -> Dictionary:
+	var black: Array = []
+	var white: Array = []
+	for i in COLS:
+		var bp := ORIGINAL_PATH % [ORIGINAL_BLACK_ROW, i]
+		var wp := ORIGINAL_PATH % [ORIGINAL_WHITE_ROW, i]
+		if not ResourceLoader.exists(bp) or not ResourceLoader.exists(wp):
+			return {"black": [], "white": [], "error": "Original Indic sprites could not be loaded."}
+		var b := load(bp)
+		var w := load(wp)
+		if b == null or w == null:
+			return {"black": [], "white": [], "error": "Original Indic sprites could not be loaded."}
+		black.append(b)
+		white.append(w)
 	return {"black": black, "white": white}
 
 
@@ -184,27 +227,84 @@ static func _build_standard() -> Dictionary:
 			max_dim = maxi(max_dim, maxi(cell.get_width(), cell.get_height()))
 			cells.append(cell)
 	var side := max_dim + _CANVAS_PAD
-	var white_row: Array = []
-	var black_row: Array = []
+	var white_imgs: Array = []
+	var black_imgs: Array = []
 	for i in cells.size():
 		var cell: Image = cells[i]
 		var canvas := Image.create_empty(side, side, false, Image.FORMAT_RGBA8)
 		var px := (side - cell.get_width()) / 2
 		var py := side - _CANVAS_PAD - cell.get_height()
 		canvas.blit_rect(cell, Rect2i(0, 0, cell.get_width(), cell.get_height()), Vector2i(px, py))
-		canvas.generate_mipmaps()
-		var tex := ImageTexture.create_from_image(canvas)
 		if i < _STD_COLS:
-			white_row.append(tex)
+			white_imgs.append(canvas)
 		else:
-			black_row.append(tex)
-	# Expand to semantic columns 0..10: bishop / rook / queen variants share the plain icon.
+			black_imgs.append(canvas)
+	# Expand to semantic columns 0..10. Plain columns share the base icon; power-state
+	# columns get green temporal / violet spatial badges painted on a copy.
 	var out_black: Array = []
 	var out_white: Array = []
+	var plain_tex_white := {}
+	var plain_tex_black := {}
 	for i in COLS:
-		out_black.append(black_row[_STD_COLUMN[i]])
-		out_white.append(white_row[_STD_COLUMN[i]])
+		var base_col: int = _STD_COLUMN[i]
+		var marks: Array = _STD_POWER_MARKS.get(i, [])
+		if marks.is_empty():
+			if not plain_tex_black.has(base_col):
+				plain_tex_black[base_col] = _standard_texture(black_imgs[base_col], false, false)
+			if not plain_tex_white.has(base_col):
+				plain_tex_white[base_col] = _standard_texture(white_imgs[base_col], false, false)
+			out_black.append(plain_tex_black[base_col])
+			out_white.append(plain_tex_white[base_col])
+		else:
+			out_black.append(_standard_texture(black_imgs[base_col], bool(marks[0]), bool(marks[1])))
+			out_white.append(_standard_texture(white_imgs[base_col], bool(marks[0]), bool(marks[1])))
 	return {"black": out_black, "white": out_white, "error": ""}
+
+
+## Turns one standard base canvas into a cached texture, optionally painting the
+## temporal (green) and/or spatial (violet) power badges in the top-right corner.
+static func _standard_texture(base_img: Image, temporal: bool, spatial: bool) -> Texture2D:
+	var img: Image = base_img.duplicate()
+	if temporal or spatial:
+		_draw_power_badges(img, temporal, spatial)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+static func _draw_power_badges(img: Image, temporal: bool, spatial: bool) -> void:
+	var side := img.get_width()
+	if side <= 0:
+		return
+	var border := maxf(1.5, side * 0.018)
+	if temporal and spatial:
+		var r := maxf(4.0, side * 0.078)
+		var cy := 2.0 + r
+		var cx_right := float(side) - 2.0 - r
+		var cx_left := cx_right - 2.0 * r - 1.0
+		_paint_disc(img, Vector2(cx_left, cy), r, _TEMPORAL_TINT, _INK, border)
+		_paint_disc(img, Vector2(cx_right, cy), r, _SPATIAL_TINT, _INK, border)
+	elif temporal:
+		var r2 := maxf(4.5, side * 0.095)
+		_paint_disc(img, Vector2(float(side) - 2.0 - r2, 2.0 + r2), r2, _TEMPORAL_TINT, _INK, border)
+	elif spatial:
+		var r3 := maxf(4.5, side * 0.095)
+		_paint_disc(img, Vector2(float(side) - 2.0 - r3, 2.0 + r3), r3, _SPATIAL_TINT, _INK, border)
+
+
+static func _paint_disc(img: Image, center: Vector2, radius: float, fill: Color, border_col: Color, border_w: float) -> void:
+	var w := img.get_width()
+	var h := img.get_height()
+	var x0 := maxi(0, int(floor(center.x - radius - 1.0)))
+	var x1 := mini(w - 1, int(ceil(center.x + radius + 1.0)))
+	var y0 := maxi(0, int(floor(center.y - radius - 1.0)))
+	var y1 := mini(h - 1, int(ceil(center.y + radius + 1.0)))
+	var r_out := radius
+	var r_in := maxf(0.0, radius - border_w)
+	for y in range(y0, y1 + 1):
+		for x in range(x0, x1 + 1):
+			var d := Vector2(float(x) + 0.5, float(y) + 0.5).distance_to(center)
+			if d <= r_out:
+				img.set_pixel(x, y, border_col if d > r_in else fill)
 
 
 static func _find_spans(lum: PackedFloat32Array, w: int, y_lo: int, y_hi: int) -> Array:
@@ -327,7 +427,18 @@ static func _cut_outline_cell(img: Image, lum: PackedFloat32Array, w: int, h: in
 	return out
 
 
-## User-provided 11 x 4 sheet: equal columns and rows, row 1 (Black) and row 3 (White).
+## Rows of a custom sheet: 4 rows (with two views per colour) or 2 rows (one per colour).
+## Cell height is assumed to be roughly cell width, so 4-row sheets are about twice as tall.
+static func _custom_rows(w: int, h: int) -> int:
+	if w < COLS or h < 2:
+		return 0
+	if h >= 4 and h * 100 >= w * 27:
+		return 4
+	return 2
+
+
+## User-provided 11 x 4 sheet (Black on row 1, White on row 3) or 11 x 2 sheet
+## (Black on top, White below), columns c0..c10 in semantic order.
 static func _build_custom(path: String) -> Dictionary:
 	if path.strip_edges() == "":
 		return {"black": [], "white": [], "error": "No custom piece image chosen."}
@@ -338,26 +449,28 @@ static func _build_custom(path: String) -> Dictionary:
 		img.decompress()
 	var w := img.get_width()
 	var h := img.get_height()
-	if w < COLS or h < ROWS:
-		return {"black": [], "white": [], "error": "Custom piece image needs 11 columns and 4 rows."}
+	var rows := _custom_rows(w, h)
+	if rows == 0:
+		return {"black": [], "white": [], "error": "Custom piece image needs 11 columns and 2 or 4 rows."}
 	var opaque := img.detect_alpha() == Image.ALPHA_NONE
 	if img.get_format() != Image.FORMAT_RGBA8:
 		img.convert(Image.FORMAT_RGBA8)
+	var white_row := CUSTOM_ROW_WHITE if rows == 4 else 1
 	var white: Array = []
 	var black: Array = []
 	for col in COLS:
-		black.append(_custom_cell(img, col, CUSTOM_ROW_BLACK, opaque))
-		white.append(_custom_cell(img, col, CUSTOM_ROW_WHITE, opaque))
+		black.append(_custom_cell(img, col, CUSTOM_ROW_BLACK, rows, opaque))
+		white.append(_custom_cell(img, col, white_row, rows, opaque))
 	return {"black": black, "white": white, "error": ""}
 
 
-static func _custom_cell(img: Image, col: int, row: int, opaque: bool) -> Texture2D:
+static func _custom_cell(img: Image, col: int, row: int, rows: int, opaque: bool) -> Texture2D:
 	var w := img.get_width()
 	var h := img.get_height()
 	var x0 := col * w / COLS
 	var x1 := (col + 1) * w / COLS
-	var y0 := row * h / ROWS
-	var y1 := (row + 1) * h / ROWS
+	var y0 := row * h / rows
+	var y1 := (row + 1) * h / rows
 	var cell := img.get_region(Rect2i(x0, y0, x1 - x0, y1 - y0))
 	if opaque:
 		_key_cell_bg(cell)
@@ -457,8 +570,8 @@ static func validate_custom(path: String) -> String:
 	var img := _load_image(path)
 	if img == null:
 		return "Custom piece image could not be loaded."
-	if img.get_width() < COLS or img.get_height() < ROWS:
-		return "Custom piece image needs 11 columns and 4 rows."
+	if _custom_rows(img.get_width(), img.get_height()) == 0:
+		return "Custom piece image needs 11 columns and 2 or 4 rows."
 	return ""
 
 
