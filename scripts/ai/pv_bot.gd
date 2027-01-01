@@ -9,20 +9,35 @@ extends RefCounted
 ## cross into a board that is worth exploiting. Easier difficulties use a simplified
 ## per-board formula and shallower search.
 
-const MAX_DEPTH := 5
-const MAX_TIME_MS := 3000
-const MAX_NODES := 80000
-const MAX_PREDICTED_MS := 4000
+const MAX_DEPTH := 8
+const MAX_TIME_MS := 15000
+const MAX_NODES := 2000000
+const MAX_PREDICTED_MS := 15000
+const SEARCH_TIME_MS := 6000
 const DEFAULT_CENTER_WEIGHT := 0.35
-const PIECE_VALUES := [0.0, 1.0, 3.0, 3.0, 5.0, 9.0, 0.0]
-const WEIGHT_KEYS := ["material", "center", "king_safety", "mobility", "temporal", "spatial", "pocket"]
+const DEFAULT_KING_SAFETY_WEIGHT := 0.15
+const DEFAULT_EVAL_SCALE := 1.0
+const CANDIDATE_THRESHOLD := 0.95
+const EVAL_LIMIT := 100.0
+const PIECE_VALUES := [0.0, 1.0, 4.0, 3.5, 6.0, 9.0, 0.0]
+const WEIGHT_KEYS := ["material", "center", "king_safety", "mobility"]
+const EVAL_PARAM_DEFS := [
+	{"key": "piece_pawn", "default": 1.0, "min": 0.0, "max": 50.0, "label": "STOCKVISH_PIECE_PAWN"},
+	{"key": "piece_knight", "default": 4.0, "min": 0.0, "max": 50.0, "label": "STOCKVISH_PIECE_KNIGHT"},
+	{"key": "piece_bishop", "default": 3.5, "min": 0.0, "max": 50.0, "label": "STOCKVISH_PIECE_BISHOP"},
+	{"key": "piece_rook", "default": 6.0, "min": 0.0, "max": 50.0, "label": "STOCKVISH_PIECE_ROOK"},
+	{"key": "piece_queen", "default": 9.0, "min": 0.0, "max": 50.0, "label": "STOCKVISH_PIECE_QUEEN"},
+	{"key": "temporal_multiplier", "default": 1.5, "min": 0.0, "max": 10.0, "label": "STOCKVISH_TEMPORAL_MULT"},
+	{"key": "spatial_multiplier", "default": 1.5, "min": 0.0, "max": 10.0, "label": "STOCKVISH_SPATIAL_MULT"},
+	{"key": "pocket_factor", "default": 0.1, "min": 0.0, "max": 1.0, "label": "STOCKVISH_POCKET_FACTOR"},
+	{"key": "center_attack_factor", "default": 0.9, "min": 0.0, "max": 2.0, "label": "STOCKVISH_CENTER_ATTACK_FACTOR"},
+	{"key": "center_decay", "default": 0.6, "min": 0.0, "max": 1.0, "label": "STOCKVISH_CENTER_DECAY"},
+	{"key": "center_min_factor", "default": 0.4, "min": 0.0, "max": 1.0, "label": "STOCKVISH_CENTER_MIN_FACTOR"},
+	{"key": "center_horizon", "default": 50.0, "min": 1.0, "max": 200.0, "step": 1.0, "label": "STOCKVISH_CENTER_HORIZON"},
+	{"key": "center_castle_weight", "default": 0.4, "min": 0.0, "max": 1.0, "label": "STOCKVISH_CENTER_CASTLE_WEIGHT"},
+	{"key": "eval_scale", "default": 1.0, "min": 0.0, "max": 20.0, "label": "STOCKVISH_EVAL_SCALE"},
+]
 const DIFFICULTY_IDS := ["easy", "normal", "hard", "expert"]
-# Search-only material safety: prevents the positional terms from outweighing a lost
-# piece. The public evaluate_board/evaluate_match formula stays unchanged.
-const SEARCH_MAT_RATIO_WEIGHT := 4.0
-const SEARCH_MAT_PAWN_WEIGHT := 0.15
-# randomness 0..1 maps to a score window around the best root score.
-const RANDOM_WINDOW_SCALE := 0.10
 
 static var _center_squares_cache := PackedInt32Array()
 static var _move_tables_built := false
@@ -37,9 +52,11 @@ class SearchCtx extends RefCounted:
 	var for_color := 0
 	var cfg: Dictionary
 	var weights: Dictionary
+	var eval_params: Dictionary
 	var multiboard := true
-	var quiescence := false
+	var quiescence := true
 	var quiescence_depth := 1
+	var check_extension := 2
 	var deadline_ms := 0
 	var max_nodes := 1000
 	var nodes := 0
@@ -52,53 +69,61 @@ static func default_weights() -> Dictionary:
 	return {
 		"material": 1.0,
 		"center": DEFAULT_CENTER_WEIGHT,
-		"king_safety": 0.25,
+		"king_safety": DEFAULT_KING_SAFETY_WEIGHT,
 		"mobility": 0.12,
-		"temporal": 0.12,
-		"spatial": 0.12,
-		"pocket": 0.08,
 	}
 
 
 static func easy_weights() -> Dictionary:
-	# Simpler formula for the easiest presets: mostly material, a little center / king
-	# safety, with only faint power terms and no multiboard awareness.
+	# Simpler formula for the easiest presets: mostly material, a little center / check
+	# safety and mobility, with no multiboard awareness.
 	return {
 		"material": 1.0,
 		"center": 0.15,
-		"king_safety": 0.10,
+		"king_safety": 0.08,
 		"mobility": 0.05,
-		"temporal": 0.04,
-		"spatial": 0.04,
-		"pocket": 0.02,
 	}
+
+
+static func default_eval_params() -> Dictionary:
+	var out := {}
+	for d in EVAL_PARAM_DEFS:
+		out[String(d["key"])] = float(d["default"])
+	return out
+
+
+static func _eval_param_def(key: String) -> Dictionary:
+	for d in EVAL_PARAM_DEFS:
+		if String(d["key"]) == key:
+			return d
+	return {}
 
 
 static func base_difficulties() -> Array:
 	return [
 		{
 			"id": "easy", "title_key": "BOT_DIFF_EASY", "name": "Easy",
-			"max_depth": 2, "time_ms": 350, "max_nodes": 3000,
-			"quiescence": true, "quiescence_depth": 2, "randomness": 0.35,
-			"multiboard": false, "weights": easy_weights(),
+			"max_depth": 2, "time_ms": 350, "max_nodes": 5000,
+			"quiescence": true, "quiescence_depth": 2, "check_extension": 2, "randomness": 0.35,
+			"multiboard": false, "weights": easy_weights(), "eval_params": default_eval_params(),
 		},
 		{
 			"id": "normal", "title_key": "BOT_DIFF_NORMAL", "name": "Normal",
-			"max_depth": 3, "time_ms": 800, "max_nodes": 10000,
-			"quiescence": true, "quiescence_depth": 2, "randomness": 0.15,
-			"multiboard": true, "weights": default_weights(),
+			"max_depth": 3, "time_ms": 900, "max_nodes": 30000,
+			"quiescence": true, "quiescence_depth": 2, "check_extension": 2, "randomness": 0.15,
+			"multiboard": true, "weights": default_weights(), "eval_params": default_eval_params(),
 		},
 		{
 			"id": "hard", "title_key": "BOT_DIFF_HARD", "name": "Hard",
-			"max_depth": 4, "time_ms": 1600, "max_nodes": 30000,
-			"quiescence": true, "quiescence_depth": 2, "randomness": 0.05,
-			"multiboard": true, "weights": default_weights(),
+			"max_depth": 4, "time_ms": 2500, "max_nodes": 120000,
+			"quiescence": true, "quiescence_depth": 2, "check_extension": 2, "randomness": 0.05,
+			"multiboard": true, "weights": default_weights(), "eval_params": default_eval_params(),
 		},
 		{
 			"id": "expert", "title_key": "BOT_DIFF_EXPERT", "name": "Expert",
-			"max_depth": 5, "time_ms": 2400, "max_nodes": 60000,
-			"quiescence": true, "quiescence_depth": 3, "randomness": 0.0,
-			"multiboard": true, "weights": default_weights(),
+			"max_depth": MAX_DEPTH, "time_ms": SEARCH_TIME_MS, "max_nodes": 400000,
+			"quiescence": true, "quiescence_depth": 3, "check_extension": 2, "randomness": 0.0,
+			"multiboard": true, "weights": default_weights(), "eval_params": default_eval_params(),
 		},
 	]
 
@@ -107,7 +132,9 @@ static func estimate_compute_ms(cfg: Dictionary) -> int:
 	var depth := int(cfg.get("max_depth", 2))
 	var time_ms := float(cfg.get("time_ms", 300.0))
 	var q := bool(cfg.get("quiescence", false))
-	var est := time_ms * (1.0 + 0.08 * float(maxi(0, depth - 1)) + (0.2 if q else 0.0))
+	var ce := int(cfg.get("check_extension", 2))
+	var est := time_ms * (1.0 + 0.08 * float(maxi(0, depth - 1)) + (0.2 if q else 0.0)
+		+ 0.03 * float(maxi(0, ce - 1)))
 	return int(roundf(est))
 
 
@@ -131,7 +158,7 @@ static func validate_config(cfg: Dictionary) -> Dictionary:
 	if not _is_num(cfg.get("time_ms", null)):
 		return {"ok": false, "error_key": "DEV_DIFF_ERR_TIME", "predicted_ms": predicted}
 	var tm := float(cfg.get("time_ms", 0))
-	if tm < 50.0 or tm > float(MAX_TIME_MS):
+	if tm < 50.0 or tm > float(MAX_TIME_MS) or floorf(tm) != tm:
 		return {"ok": false, "error_key": "DEV_DIFF_ERR_TIME", "predicted_ms": predicted}
 	if not _is_num(cfg.get("max_nodes", null)):
 		return {"ok": false, "error_key": "DEV_DIFF_ERR_NODES", "predicted_ms": predicted}
@@ -153,10 +180,31 @@ static func validate_config(cfg: Dictionary) -> Dictionary:
 		var w := float(weights.get(key))
 		if w < 0.0 or w > 5.0:
 			return {"ok": false, "error_key": "DEV_DIFF_ERR_WEIGHT", "predicted_ms": predicted}
+	var ev: Variant = cfg.get("eval_params", null)
+	if ev != null:
+		if not (ev is Dictionary):
+			return {"ok": false, "error_key": "DEV_DIFF_ERR_PARAM", "predicted_ms": predicted}
+		for d in EVAL_PARAM_DEFS:
+			var key := String(d["key"])
+			if (ev as Dictionary).has(key):
+				if not _is_num((ev as Dictionary)[key]):
+					return {"ok": false, "error_key": "DEV_DIFF_ERR_PARAM", "predicted_ms": predicted}
+				var val := float((ev as Dictionary)[key])
+				if val < float(d["min"]) or val > float(d["max"]):
+					return {"ok": false, "error_key": "DEV_DIFF_ERR_PARAM", "predicted_ms": predicted}
+	var cev: Variant = cfg.get("check_extension", 2)
+	if not _is_num(cev):
+		return {"ok": false, "error_key": "DEV_DIFF_ERR_CHECK", "predicted_ms": predicted}
+	var ce_f := float(cev)
+	if ce_f < 0.0 or ce_f > 4.0 or floorf(ce_f) != ce_f:
+		return {"ok": false, "error_key": "DEV_DIFF_ERR_CHECK", "predicted_ms": predicted}
 	if bool(cfg.get("quiescence", false)):
-		var qd := int(cfg.get("quiescence_depth", 1))
-		if qd < 0 or qd > 3:
-			return {"ok": false, "error_key": "DEV_DIFF_ERR_DEPTH", "predicted_ms": predicted}
+		var qdv: Variant = cfg.get("quiescence_depth", 1)
+		if not _is_num(qdv):
+			return {"ok": false, "error_key": "DEV_DIFF_ERR_QDEPTH", "predicted_ms": predicted}
+		var qdf := float(qdv)
+		if qdf < 0.0 or qdf > 3.0 or floorf(qdf) != qdf:
+			return {"ok": false, "error_key": "DEV_DIFF_ERR_QDEPTH", "predicted_ms": predicted}
 	if predicted > MAX_PREDICTED_MS:
 		return {"ok": false, "error_key": "DEV_DIFF_ERR_TIME_HIGH", "predicted_ms": predicted}
 	return {"ok": true, "error_key": "", "predicted_ms": predicted}
@@ -168,6 +216,16 @@ static func _normalize_weights(raw: Variant) -> Dictionary:
 		for key in WEIGHT_KEYS:
 			if (raw as Dictionary).has(key) and _is_num((raw as Dictionary)[key]):
 				out[key] = clampf(float((raw as Dictionary)[key]), 0.0, 5.0)
+	return out
+
+
+static func _normalize_eval_params(raw: Variant) -> Dictionary:
+	var out := default_eval_params()
+	if raw is Dictionary:
+		for d in EVAL_PARAM_DEFS:
+			var key := String(d["key"])
+			if (raw as Dictionary).has(key) and _is_num((raw as Dictionary)[key]):
+				out[key] = clampf(float((raw as Dictionary)[key]), float(d["min"]), float(d["max"]))
 	return out
 
 
@@ -187,9 +245,11 @@ static func sanitize_config(raw: Dictionary, fallback_id := "custom") -> Diction
 		"max_nodes": clampi(int(raw.get("max_nodes", 5000)), 200, MAX_NODES),
 		"quiescence": bool(raw.get("quiescence", false)),
 		"quiescence_depth": clampi(int(raw.get("quiescence_depth", 1)), 0, 3),
+		"check_extension": clampi(int(raw.get("check_extension", 2)), 0, 4),
 		"randomness": clampf(float(raw.get("randomness", 0.0)), 0.0, 1.0),
 		"multiboard": bool(raw.get("multiboard", true)),
 		"weights": _normalize_weights(raw.get("weights", {})),
+		"eval_params": _normalize_eval_params(raw.get("eval_params", {})),
 	}
 
 
@@ -259,6 +319,29 @@ static func piece_value(type_id: int) -> float:
 	return float(PIECE_VALUES[type_id])
 
 
+static func _resolved_params(raw: Variant) -> Dictionary:
+	var out := default_eval_params()
+	if raw is Dictionary:
+		for d in EVAL_PARAM_DEFS:
+			var key := String(d["key"])
+			if (raw as Dictionary).has(key) and _is_num((raw as Dictionary)[key]):
+				out[key] = clampf(float((raw as Dictionary)[key]), float(d["min"]), float(d["max"]))
+	return out
+
+
+static func _split_eval_args(weights: Variant, eval_params: Variant) -> Dictionary:
+	# Accept either a weights dictionary plus explicit eval params, or a full difficulty
+	# config as the third argument (convenient for developer tools and tests).
+	var raw_weights: Variant = weights
+	var raw_params: Variant = eval_params
+	if weights is Dictionary and ((weights as Dictionary).has("weights") or (weights as Dictionary).has("eval_params")):
+		var cfg: Dictionary = weights
+		raw_weights = cfg.get("weights", default_weights())
+		if eval_params == null or (eval_params is Dictionary and (eval_params as Dictionary).is_empty()):
+			raw_params = cfg.get("eval_params", null)
+	return {"weights": _normalize_weights(raw_weights), "params": _resolved_params(raw_params)}
+
+
 static func _center_squares() -> PackedInt32Array:
 	if _center_squares_cache.is_empty():
 		var out := PackedInt32Array()
@@ -269,65 +352,198 @@ static func _center_squares() -> PackedInt32Array:
 	return _center_squares_cache
 
 
-static func board_material(board: PVBoard, color: int) -> float:
+## Effective value of a piece after temporal/spatial multipliers and the enemy-pocket
+## factor. Knights keep their full value in an enemy pocket; everything else drops to
+## `pocket_factor` there.
+static func effective_piece_value(piece: int, sq: int, eval_params: Variant = null) -> float:
+	var t := piece & 7
+	if t <= 0 or t >= PV.KING:
+		return 0.0
+	var params := _resolved_params(eval_params)
+	var c := (piece >> 3) & 1
+	var value := float(params.get("piece_pawn", 1.0))
+	match t:
+		PV.KNIGHT:
+			value = float(params.get("piece_knight", 4.0))
+		PV.BISHOP:
+			value = float(params.get("piece_bishop", 3.5))
+		PV.ROOK:
+			value = float(params.get("piece_rook", 6.0))
+		PV.QUEEN:
+			value = float(params.get("piece_queen", 9.0))
+	if (t == PV.BISHOP or t == PV.QUEEN) and (piece & PV.F_TT) != 0:
+		value *= float(params.get("temporal_multiplier", 1.5))
+	if (t == PV.ROOK or t == PV.QUEEN) and (piece & PV.F_SP) != 0:
+		value *= float(params.get("spatial_multiplier", 1.5))
+	if t != PV.KNIGHT and (sq >> 6) == PV.enemy_pocket(c):
+		value *= float(params.get("pocket_factor", 0.1))
+	return value
+
+
+static func board_material(board: PVBoard, color: int, eval_params: Variant = null, viewer := -1) -> float:
 	var total := 0.0
 	var want := color << 3
+	var params := _resolved_params(eval_params)
+	var vis: PackedByteArray = board.visible_mask(viewer) if (board.fog and viewer >= 0 and viewer < 2 and viewer != color) else PackedByteArray()
 	for i in PV.SQUARES:
 		var p := board.cells[i]
-		if p != 0 and (p & 8) == want:
-			total += piece_value(p & 7)
+		if p == 0 or (p & 8) != want:
+			continue
+		if not vis.is_empty() and vis[i] == 0:
+			continue
+		total += effective_piece_value(p, i, params)
 	return total
 
 
-static func board_total_material(board: PVBoard) -> float:
-	return board_material(board, PV.WHITE) + board_material(board, PV.BLACK)
+static func board_total_material(board: PVBoard, eval_params: Variant = null) -> float:
+	var params := _resolved_params(eval_params)
+	return board_material(board, PV.WHITE, params) + board_material(board, PV.BLACK, params)
 
 
-static func _center_value(board: PVBoard, color: int) -> float:
+static func _castled_count(board: PVBoard) -> int:
+	var n := 0
+	for c in 2:
+		var ks := board.king_square(c)
+		if ks < 0 or ((ks >> 3) & 7) != 7 * c:
+			continue
+		var f := ks & 7
+		if (f == 2 or f == 6) and (board.cells[ks] & PV.F_MOVED) != 0:
+			n += 1
+	return n
+
+
+## 1.0 in the opening, decaying with move count and castling toward center_min_factor.
+static func _center_phase(board: PVBoard, eval_params: Variant = null) -> float:
+	var params := _resolved_params(eval_params)
+	var horizon := maxf(1.0, float(params.get("center_horizon", 50.0)))
+	var castle_weight := float(params.get("center_castle_weight", 0.4))
+	var moves := clampf(float(maxi(0, board.fullmove - 1)) / horizon, 0.0, 1.0)
+	var castled := float(_castled_count(board)) / 2.0
+	var progress := clampf(moves + castle_weight * castled, 0.0, 1.0)
+	var decay := clampf(float(params.get("center_decay", 0.6)), 0.01, 1.0)
+	var k := clampf(progress / decay, 0.0, 1.0)
+	return lerpf(1.0, float(params.get("center_min_factor", 0.4)), k)
+
+
+## Center control uses the four neutral-plane centre squares. A piece standing on one
+## counts its full effective value; a piece on any dimension that attacks a centre
+## square counts `center_attack_factor` (default 0.9) times its value once.
+static func _center_control_values(board: PVBoard, vis: PackedByteArray, params: Dictionary) -> Array:
 	var centers := _center_squares()
-	var want := color << 3
-	var count := 0
+	var occ := [0.0, 0.0]
 	for csq in centers:
-		var occupant := board.cells[csq]
-		if (occupant != 0 and (occupant & 8) == want) or board.is_attacked(color, csq):
-			count += 1
-	return float(count) / float(centers.size())
+		var p := board.cells[csq]
+		if p == 0 or (p & 7) == PV.KING:
+			continue
+		var c := (p >> 3) & 1
+		if not vis.is_empty() and vis[csq] == 0:
+			continue
+		occ[c] += effective_piece_value(p, csq, params)
+	var atk := [0.0, 0.0]
+	var attack_factor := float(params.get("center_attack_factor", 0.9))
+	for i in PV.SQUARES:
+		var p2 := board.cells[i]
+		if p2 == 0 or (p2 & 7) == PV.KING:
+			continue
+		if not vis.is_empty() and vis[i] == 0:
+			continue
+		# Occupants already count at full value; do not double-count them as attackers.
+		if centers.has(i):
+			continue
+		var hits := false
+		for csq2 in centers:
+			if board.piece_hits(i, csq2):
+				hits = true
+				break
+		if hits:
+			var c2 := (p2 >> 3) & 1
+			atk[c2] += attack_factor * effective_piece_value(p2, i, params)
+	return [occ[0] + atk[0], occ[1] + atk[1]]
 
 
-static func _king_safety(board: PVBoard, color: int) -> float:
-	var ksq := board.king_square(color)
-	if ksq < 0:
-		return -1.0
-	var kf := ksq & 7
-	var kr := (ksq >> 3) & 7
-	var score := 0.0
-	if board.is_attacked(1 - color, ksq):
-		score -= 0.6
-	if kr == 7 * color:
-		score += 0.25
-	# Friendly pieces around the king and pawns shielding in front.
-	var own := color << 3
-	for dr in range(-1, 2):
-		for df in range(-1, 2):
-			if dr == 0 and df == 0:
-				continue
-			var nf := kf + df
-			var nr := kr + dr
-			if nf < 0 or nf > 7 or nr < 0 or nr > 7:
-				continue
-			var p := board.cells[64 + nr * 8 + nf]
-			if p != 0 and (p & 8) == own and (p & 7) != PV.KING:
-				score += 0.10
-	var front := kr + (1 if color == PV.WHITE else -1)
-	if front >= 0 and front <= 7:
-		for df in range(-1, 2):
-			var nf2 := kf + df
-			if nf2 < 0 or nf2 > 7:
-				continue
-			var p2 := board.cells[64 + front * 8 + nf2]
-			if p2 != 0 and (p2 & 8) == own:
-				score += 0.12 if (p2 & 7) == PV.PAWN else 0.04
-	return clampf(score, -1.0, 1.0)
+static func _king_safety(board: PVBoard, _color: int) -> float:
+	# King safety is deliberately only a small in-check penalty. No home-rank,
+	# adjacent-piece or pawn-shield terms: the king may join endgames freely.
+	return -1.0 if board.is_check(_color) else 0.0
+
+
+static func _board_terminal(board: PVBoard, for_color: int) -> Variant:
+	var wk := board.king_square(PV.WHITE)
+	var bk := board.king_square(PV.BLACK)
+	if wk < 0 or bk < 0:
+		if wk < 0 and bk < 0:
+			return 0.0
+		var w := PV.BLACK if wk < 0 else PV.WHITE
+		return 100.0 if w == for_color else -100.0
+	var side := board.turn
+	if not board.has_legal_move(side):
+		if board.is_check(side):
+			return 100.0 if (1 - side) == for_color else -100.0
+		return 0.0
+	return null
+
+
+static func _board_score_internal(board: PVBoard, for_color: int, weights: Dictionary, params: Dictionary, check_terminal: bool) -> float:
+	if for_color != PV.WHITE and for_color != PV.BLACK:
+		return 0.0
+	if check_terminal:
+		var term: Variant = _board_terminal(board, for_color)
+		if term != null:
+			return clampf(float(term), -EVAL_LIMIT, EVAL_LIMIT)
+	var opp := 1 - for_color
+	var vis: PackedByteArray = board.visible_mask(for_color) if board.fog else PackedByteArray()
+	var mat := [0.0, 0.0]
+	var cells := board.cells
+	for i in PV.SQUARES:
+		var p := cells[i]
+		if p == 0:
+			continue
+		var c := (p >> 3) & 1
+		var t := p & 7
+		if t == PV.KING:
+			continue
+		# With fog on, a side evaluates only the enemy pieces it can actually see
+		# (including enemy-pocket intel). Own pieces are always known.
+		if c == opp and not vis.is_empty() and vis[i] == 0:
+			continue
+		mat[c] += effective_piece_value(p, i, params)
+	if float(mat[0]) == 0.0 and float(mat[1]) == 0.0:
+		# Bare kings are a dead draw (e.g. K vs K): no positional term may break the
+		# equality of a dead position.
+		return 0.0
+	var scale := float(params.get("eval_scale", DEFAULT_EVAL_SCALE))
+	var material_weight := float(weights.get("material", 1.0))
+	var material_term := material_weight * scale * (float(mat[for_color]) - float(mat[opp]))
+
+	var center := _center_control_values(board, vis, params)
+	var total_mat := maxf(1.0, float(mat[0]) + float(mat[1]))
+	var center_diff := clampf((float(center[for_color]) - float(center[opp])) / total_mat, -1.0, 1.0)
+	var center_term := float(weights.get("center", DEFAULT_CENTER_WEIGHT)) * scale * center_diff * _center_phase(board, params)
+
+	var ks_diff := _king_safety(board, for_color) - _king_safety(board, opp)
+	var king_term := float(weights.get("king_safety", DEFAULT_KING_SAFETY_WEIGHT)) * scale * ks_diff
+
+	var mob_pair := _mobility_pair(board, vis if not vis.is_empty() else null)
+	var mob_diff := _normalized_diff(float(mob_pair[for_color]), float(mob_pair[opp]))
+	var mobility_term := float(weights.get("mobility", 0.12)) * scale * mob_diff
+
+	return clampf(material_term + center_term + king_term + mobility_term, -EVAL_LIMIT, EVAL_LIMIT)
+
+
+## Board evaluation from `for_color`'s point of view. Material is in pawn-based units
+## (default eval_scale 1.0) and the result is clamped to [-100, +100]. Checkmate is
+## exactly +100 / -100; stalemate and dead equal positions are 0.
+## The third argument may be a weights dictionary (with optional eval_params fourth) or
+## a full difficulty config.
+static func evaluate_board(board: PVBoard, for_color: int, weights: Dictionary, eval_params: Variant = null) -> float:
+	var resolved := _split_eval_args(weights, eval_params)
+	return _board_score_internal(board, for_color, resolved["weights"], resolved["params"], true)
+
+
+static func _result_score(winner: int, for_color: int) -> float:
+	if winner == -1:
+		return 0.0
+	return EVAL_LIMIT if winner == for_color else -EVAL_LIMIT
 
 
 static func _pawn_move_count(c: int, dst: int) -> int:
@@ -405,16 +621,23 @@ static func _build_move_tables() -> void:
 
 
 ## Fast pseudo-move counts for both colours, matching PVBoard.gen_moves exactly.
-static func _mobility_pair(board: PVBoard) -> Array:
+## When a fog visibility mask is supplied, only pieces known to that viewer contribute
+## mobility, preserving the informational asymmetry of fog-of-war evaluation.
+static func _mobility_pair(board: PVBoard, vis: Variant = null) -> Array:
 	if not _move_tables_built:
 		_build_move_tables()
 	var cells := board.cells
+	var fog_vis: PackedByteArray = PackedByteArray()
+	if vis is PackedByteArray and (vis as PackedByteArray).size() == PV.SQUARES:
+		fog_vis = vis
 	if board.fog:
 		var tmp := PackedInt32Array()
 		var slow := [0, 0]
 		for i in PV.SQUARES:
 			var pf := cells[i]
 			if pf == 0 or (pf & PV.FROZEN_MASK) != 0:
+				continue
+			if not fog_vis.is_empty() and fog_vis[i] == 0:
 				continue
 			tmp.clear()
 			board.gen_moves(i, tmp)
@@ -565,189 +788,30 @@ static func _pseudo_mobility(board: PVBoard, color: int) -> int:
 	return int(_mobility_pair(board)[color])
 
 
-static func _temporal_value(board: PVBoard, color: int) -> float:
-	var want := color << 3
-	var total := 0.0
-	for i in PV.SQUARES:
-		var p := board.cells[i]
-		if p == 0 or (p & 8) != want:
-			continue
-		var t := p & 7
-		if t != PV.BISHOP and t != PV.QUEEN:
-			continue
-		var live := (p & PV.F_TT) != 0
-		if t == PV.BISHOP:
-			total += 1.5 if live else 0.2
-		else:
-			total += 2.0 if live else 0.25
-	return total
-
-
-static func _spatial_value(board: PVBoard, color: int) -> float:
-	var want := color << 3
-	var total := 0.0
-	for i in PV.SQUARES:
-		var p := board.cells[i]
-		if p == 0 or (p & 8) != want:
-			continue
-		var t := p & 7
-		if t != PV.ROOK and t != PV.QUEEN:
-			continue
-		var live := (p & PV.F_SP) != 0
-		if t == PV.ROOK:
-			total += 1.5 if live else 0.2
-		else:
-			total += 2.0 if live else 0.25
-	return total
-
-
-static func _pocket_value(board: PVBoard, for_color: int) -> float:
-	var adv := 0.0
-	for i in PV.SQUARES:
-		var p := board.cells[i]
-		if p == 0 or (p & 7) == PV.KING:
-			continue
-		var c := (p >> 3) & 1
-		if (i >> 6) == PV.enemy_pocket(c):
-			adv += 1.0 if c == for_color else -1.0
-	return clampf(adv / 4.0, -1.0, 1.0)
-
-
 static func _normalized_diff(a: float, b: float) -> float:
 	return clampf((a - b) / maxf(1.0, a + b), -1.0, 1.0)
 
 
-## Heuristic score of one local board from `for_color`'s point of view:
-##   1.00 * material_ratio + center_weight * center_control + 0.25 * king_safety
-##   + 0.12 * mobility + 0.12 * temporal + 0.12 * spatial + 0.08 * pocket_control
-## with all weights supplied by the difficulty config (normal/hard/expert defaults).
-static func evaluate_board(board: PVBoard, for_color: int, weights: Dictionary) -> float:
-	if for_color != PV.WHITE and for_color != PV.BLACK:
-		return 0.0
-	var opp := 1 - for_color
-	# One pass gathers both sides' material, power and pocket terms.
-	var mat := [0.0, 0.0]
-	var temp := [0.0, 0.0]
-	var spat := [0.0, 0.0]
-	var pocket_adv := 0.0
-	var cells := board.cells
-	for i in PV.SQUARES:
-		var p := cells[i]
-		if p == 0:
-			continue
-		var c := (p >> 3) & 1
-		var t := p & 7
-		if t == PV.KING:
-			continue
-		mat[c] += piece_value(t)
-		if t == PV.BISHOP or t == PV.QUEEN:
-			var live_t := (p & PV.F_TT) != 0
-			if t == PV.BISHOP:
-				temp[c] += 1.5 if live_t else 0.2
-			else:
-				temp[c] += 2.0 if live_t else 0.25
-		if t == PV.ROOK or t == PV.QUEEN:
-			var live_s := (p & PV.F_SP) != 0
-			if t == PV.ROOK:
-				spat[c] += 1.5 if live_s else 0.2
-			else:
-				spat[c] += 2.0 if live_s else 0.25
-		if (i >> 6) == PV.enemy_pocket(c):
-			pocket_adv += 1.0 if c == for_color else -1.0
-	var mat_for: float = mat[for_color]
-	var mat_opp: float = mat[opp]
-	var total_mat := mat_for + mat_opp
-	var material_ratio := 0.0 if total_mat <= 0.0 else clampf((mat_for - mat_opp) / total_mat, -1.0, 1.0)
-	var center_control := _center_value(board, for_color) - _center_value(board, opp)
-	var king_safety := clampf(_king_safety(board, for_color) - _king_safety(board, opp), -1.0, 1.0)
-	var mob_pair := _mobility_pair(board)
-	var mobility := _normalized_diff(float(mob_pair[for_color]), float(mob_pair[opp]))
-	var temporal := _normalized_diff(float(temp[for_color]), float(temp[opp]))
-	var spatial := _normalized_diff(float(spat[for_color]), float(spat[opp]))
-	var pocket := clampf(pocket_adv / 4.0, -1.0, 1.0)
-	# When material is balanced the centre matters much more: scale the developer's
-	# center weight up by up to 1.75x as the material differential shrinks to zero.
-	var center_weight := float(weights.get("center", DEFAULT_CENTER_WEIGHT)) * (1.0 + 0.75 * (1.0 - absf(material_ratio)))
-	return (float(weights.get("material", 1.0)) * material_ratio
-		+ center_weight * center_control
-		+ float(weights.get("king_safety", 0.25)) * king_safety
-		+ float(weights.get("mobility", 0.12)) * mobility
-		+ float(weights.get("temporal", 0.12)) * temporal
-		+ float(weights.get("spatial", 0.12)) * spatial
-		+ float(weights.get("pocket", 0.08)) * pocket)
+## Search-facing board score. It uses the same evaluator as the public API (no hidden
+## material guard) and only skips the terminal legal-move scan because search nodes
+## already inspect PVMatch.over before recursing or evaluating.
+static func _evaluate_board_search(board: PVBoard, for_color: int, weights: Dictionary, eval_params: Variant = null) -> float:
+	var resolved := _split_eval_args(weights, eval_params)
+	return _board_score_internal(board, for_color, resolved["weights"], resolved["params"], false)
 
 
-static func _result_score(winner: int, for_color: int) -> float:
-	if winner == -1:
-		return 0.0
-	return 1000.0 if winner == for_color else -1000.0
-
-
-## Search-only variant of evaluate_board: same heuristic plus a strong material safety
-## term so positional bonuses cannot outweigh a lost piece unless search proves it.
-static func _evaluate_board_search(board: PVBoard, for_color: int, weights: Dictionary) -> float:
-	var opp := 1 - for_color
-	var mat := [0.0, 0.0]
-	var temp := [0.0, 0.0]
-	var spat := [0.0, 0.0]
-	var pocket_adv := 0.0
-	var cells := board.cells
-	for i in PV.SQUARES:
-		var p := cells[i]
-		if p == 0:
-			continue
-		var c := (p >> 3) & 1
-		var t := p & 7
-		if t == PV.KING:
-			continue
-		mat[c] += piece_value(t)
-		if t == PV.BISHOP or t == PV.QUEEN:
-			var live_t := (p & PV.F_TT) != 0
-			if t == PV.BISHOP:
-				temp[c] += 1.5 if live_t else 0.2
-			else:
-				temp[c] += 2.0 if live_t else 0.25
-		if t == PV.ROOK or t == PV.QUEEN:
-			var live_s := (p & PV.F_SP) != 0
-			if t == PV.ROOK:
-				spat[c] += 1.5 if live_s else 0.2
-			else:
-				spat[c] += 2.0 if live_s else 0.25
-		if (i >> 6) == PV.enemy_pocket(c):
-			pocket_adv += 1.0 if c == for_color else -1.0
-	var mat_for: float = mat[for_color]
-	var mat_opp: float = mat[opp]
-	var total_mat := mat_for + mat_opp
-	var material_ratio := 0.0 if total_mat <= 0.0 else clampf((mat_for - mat_opp) / total_mat, -1.0, 1.0)
-	var center_control := _center_value(board, for_color) - _center_value(board, opp)
-	var king_safety := clampf(_king_safety(board, for_color) - _king_safety(board, opp), -1.0, 1.0)
-	var mob_pair := _mobility_pair(board)
-	var mobility := _normalized_diff(float(mob_pair[for_color]), float(mob_pair[opp]))
-	var temporal := _normalized_diff(float(temp[for_color]), float(temp[opp]))
-	var spatial := _normalized_diff(float(spat[for_color]), float(spat[opp]))
-	var pocket := clampf(pocket_adv / 4.0, -1.0, 1.0)
-	var center_weight := float(weights.get("center", DEFAULT_CENTER_WEIGHT)) * (1.0 + 0.75 * (1.0 - absf(material_ratio)))
-	var base := (float(weights.get("material", 1.0)) * material_ratio
-		+ center_weight * center_control
-		+ float(weights.get("king_safety", 0.25)) * king_safety
-		+ float(weights.get("mobility", 0.12)) * mobility
-		+ float(weights.get("temporal", 0.12)) * temporal
-		+ float(weights.get("spatial", 0.12)) * spatial
-		+ float(weights.get("pocket", 0.08)) * pocket)
-	return base + SEARCH_MAT_RATIO_WEIGHT * material_ratio + SEARCH_MAT_PAWN_WEIGHT * (mat_for - mat_opp)
-
-
-## Search-only extension of evaluate_match: keeps strong material safety so positional
-## bonuses cannot justify giving away queens/minors unless search proves compensation.
-static func _evaluate_search(mt: PVMatch, for_color: int, cfg: Dictionary) -> float:
+static func _evaluate_match_internal(mt: PVMatch, for_color: int, cfg: Dictionary, check_terminal: bool) -> float:
 	if mt.over:
 		return _result_score(mt.winner, for_color)
-	var weights: Dictionary = cfg.get("weights", default_weights()) if cfg is Dictionary else default_weights()
-	var multiboard := bool(cfg.get("multiboard", true)) if cfg is Dictionary else true
+	var resolved := _split_eval_args(cfg, null)
+	var weights: Dictionary = resolved["weights"]
+	var params: Dictionary = resolved["params"]
+	var multiboard := bool(cfg.get("multiboard", true))
 	var n := maxi(1, mt.games.size())
 	var total := 0.0
 	var tempo := 0.0
 	var adjacent := 0.0
+	var scale := float(params.get("eval_scale", DEFAULT_EVAL_SCALE))
 	for i in mt.games.size():
 		var g: PVGame = mt.games[i]
 		if g.status == PVGame.DECIDED:
@@ -755,27 +819,34 @@ static func _evaluate_search(mt: PVMatch, for_color: int, cfg: Dictionary) -> fl
 			continue
 		if g.status == PVGame.DRAWN:
 			continue
-		total += _evaluate_board_search(g.board, for_color, weights)
+		total += _board_score_internal(g.board, for_color, weights, params, check_terminal)
 		if g.board.turn == for_color:
 			tempo += 1.0
 		else:
 			tempo -= 1.0
 		if multiboard:
-			adjacent += _adjacency_value(mt, i, g, for_color, weights)
+			adjacent += _adjacency_value(mt, i, g, for_color, weights, params)
 	var score := total / float(n)
 	if multiboard:
-		score += 0.05 * (tempo / float(n))
+		score += 0.005 * scale * (tempo / float(n))
 		score += adjacent / float(n)
-	return score
+	return clampf(score, -EVAL_LIMIT, EVAL_LIMIT)
+
+
+## Search evaluation used at leaves: terminal states are already detected by PVMatch,
+## so the board scan does not repeat legal-move generation.
+static func _evaluate_search(mt: PVMatch, for_color: int, cfg: Dictionary) -> float:
+	return _evaluate_match_internal(mt, for_color, cfg, false)
 
 
 ## Adjacent-board awareness for one board index: spatial pieces on neighbouring boards,
 ## their conditions (Y plane, spatial potency, not frozen, owner's turn on that board)
 ## and whether a cross-board ray can actually reach this board. Low-material boards are
 ## more attractive targets (e.g. a Rook/Bishop entering a pawn endgame).
-static func _adjacency_value(mt: PVMatch, idx: int, target_game: PVGame, for_color: int, weights: Dictionary) -> float:
+static func _adjacency_value(mt: PVMatch, idx: int, target_game: PVGame, for_color: int, weights: Dictionary, eval_params: Variant = null) -> float:
 	var total := 0.0
-	var target_mat := board_total_material(target_game.board)
+	var params := _resolved_params(eval_params)
+	var target_mat := board_total_material(target_game.board, params)
 	var low_mat := 1.0 / (1.0 + target_mat / 8.0)
 	for ni in [idx - 1, idx + 1]:
 		if ni < 0 or ni >= mt.games.size():
@@ -813,40 +884,27 @@ static func _adjacency_value(mt: PVMatch, idx: int, target_game: PVGame, for_col
 				total += value
 			else:
 				total -= value
-	return total * float(weights.get("spatial", 0.12))
+	var scale := float(params.get("eval_scale", DEFAULT_EVAL_SCALE)) / 10.0
+	return total * scale
 
 
-## Match evaluation from `for_color`'s perspective: average board heuristic, plus
-## multiboard terms (whose turn is on which board, adjacent spatial pieces and their
-## ability to cross into exploitable boards).
+## Match evaluation from `for_color`'s perspective: average board heuristic (clamped
+## to [-100, +100]) plus multiboard tempo/adjacency terms, then clamped again.
 static func evaluate_match(mt: PVMatch, for_color: int, cfg: Dictionary) -> float:
-	if mt.over:
-		return _result_score(mt.winner, for_color)
-	var weights: Dictionary = cfg.get("weights", default_weights()) if cfg is Dictionary else default_weights()
-	var multiboard := bool(cfg.get("multiboard", true)) if cfg is Dictionary else true
-	var n := maxi(1, mt.games.size())
-	var total := 0.0
-	var tempo := 0.0
-	var adjacent := 0.0
-	for i in mt.games.size():
-		var g: PVGame = mt.games[i]
-		if g.status == PVGame.DECIDED:
-			total += _result_score(g.winner, for_color)
-			continue
-		if g.status == PVGame.DRAWN:
-			continue
-		total += evaluate_board(g.board, for_color, weights)
-		if g.board.turn == for_color:
-			tempo += 1.0
-		else:
-			tempo -= 1.0
-		if multiboard:
-			adjacent += _adjacency_value(mt, i, g, for_color, weights)
-	var score := total / float(n)
-	if multiboard:
-		score += 0.05 * (tempo / float(n))
-		score += adjacent / float(n)
-	return score
+	if for_color != PV.WHITE and for_color != PV.BLACK:
+		return 0.0
+	return _evaluate_match_internal(mt, for_color, cfg, true)
+
+
+## Candidate threshold for the 95%-of-best randomness window. For positive scores this
+## is literally 0.95 * best (91 -> 86.45); for losing/negative scores the same 5%
+## tolerance is measured from `best` without flipping the inequality.
+static func candidate_threshold(best: float) -> float:
+	if best >= 0.0:
+		return CANDIDATE_THRESHOLD * best
+	# For a negative best score, accept moves that are at most 5% worse: a best of
+	# -100 keeps candidates scoring at least -105.
+	return best - (1.0 - CANDIDATE_THRESHOLD) * absf(best)
 
 
 # --------------------------------------------------------------- action generation
@@ -1060,14 +1118,29 @@ static func _check_budget(ctx: SearchCtx) -> bool:
 	if ctx.nodes > ctx.max_nodes:
 		ctx.aborted = true
 		return false
-	if (ctx.nodes & 31) == 0 and Time.get_ticks_msec() > ctx.deadline_ms:
+	if (ctx.nodes & 3) == 0 and Time.get_ticks_msec() > ctx.deadline_ms:
 		ctx.aborted = true
 		return false
 	return true
 
 
-## Capture / promotion actions for quiescence (no time travel or splits needed).
-static func _generate_tactics(mt: PVMatch, color: int) -> Array:
+static func _side_in_check(mt: PVMatch, color: int) -> bool:
+	for g in mt.games:
+		if g.status == PVGame.ACTIVE and g.board.turn == color and g.board.is_check(color):
+			return true
+	return false
+
+
+static func _move_gives_check(board: PVBoard, color: int, m: int) -> bool:
+	board.apply_raw(m)
+	var gives := board.is_check(1 - color)
+	board.undo()
+	return gives
+
+
+## Capture / promotion moves plus, when requested, quiet checking moves. This is the
+## quiescence generator for non-check nodes; check nodes use full legal actions instead.
+static func _generate_tactics(mt: PVMatch, color: int, include_checks := true) -> Array:
 	var out: Array = []
 	if mt.over or not mt.split_pending.is_empty():
 		return out
@@ -1076,36 +1149,22 @@ static func _generate_tactics(mt: PVMatch, color: int) -> Array:
 		if g.status != PVGame.ACTIVE or g.board.turn != color:
 			continue
 		var board := g.board
-		# Cheap check: if there is no enemy piece attacked, no promotion or EP,
-		# this board has no local tactical continuation to search.
-		var maybe_tactic := board.ep >= 0
-		if not maybe_tactic:
-			var cells0 := board.cells
-			var promo_from_rank := 6 if color == PV.WHITE else 1
-			for sq0 in PV.SQUARES:
-				var pp := cells0[sq0]
-				if pp == 0:
-					continue
-				if ((pp >> 3) & 1) == color:
-					if (pp & 7) == PV.PAWN and (sq0 >> 6) == 1 and ((sq0 >> 3) & 7) == promo_from_rank:
-						maybe_tactic = true
-						break
-					continue
-				if board.is_attacked(color, sq0):
-					maybe_tactic = true
-					break
-		if maybe_tactic:
-			for m in board.legal_moves(color):
-				var flags := PV.mv_flags(m)
-				var tactical := (flags & PV.MF_EP) != 0 or PV.mv_promo(m) != 0
-				if not tactical:
-					var cap := board.cells[PV.mv_to(m)]
-					tactical = cap != 0 and ((cap >> 3) & 1) != color
-				if tactical:
-					out.append({
-						"type": "move", "uid": g.uid, "move": m,
-						"order": _capture_order(board, color, m),
-					})
+		for m in board.legal_moves(color):
+			var flags := PV.mv_flags(m)
+			var tactical := (flags & PV.MF_EP) != 0 or PV.mv_promo(m) != 0
+			if not tactical:
+				var cap := board.cells[PV.mv_to(m)]
+				tactical = cap != 0 and ((cap >> 3) & 1) != color
+			if tactical:
+				out.append({
+					"type": "move", "uid": g.uid, "move": m,
+					"order": _capture_order(board, color, m),
+				})
+			elif include_checks and _move_gives_check(board, color, m):
+				out.append({
+					"type": "move", "uid": g.uid, "move": m,
+					"order": 2.0, "gives_check": true,
+				})
 		# Cross-board captures are independent of local tactics on this board.
 		if mt.games.size() > 1:
 			for sq in range(64, 128):
@@ -1143,34 +1202,49 @@ static func _restore(state: PVMatch, snap: Dictionary, undo_len: int) -> void:
 		state.undo_stack.resize(undo_len)
 
 
-static func _quiescence(state: PVMatch, alpha: float, beta: float, side: int, ctx: SearchCtx, qdepth: int) -> float:
+## Check-aware quiescence. In check there is no stand-pat: all legal evasions are
+## searched (with a bounded check extension). Out of check it extends captures,
+## promotions and quiet checking moves up to `quiescence_depth` and `check_extension`.
+static func _quiescence(state: PVMatch, alpha: float, beta: float, side: int, ctx: SearchCtx, qdepth: int, checks_left: int) -> float:
 	if not _check_budget(ctx):
 		return 0.0
 	if state.over:
 		return _result_score(state.winner, ctx.for_color)
+	var in_check := _side_in_check(state, side)
 	var stand := _evaluate_search(state, ctx.for_color, ctx.cfg)
-	if qdepth >= ctx.quiescence_depth:
-		return stand
-	if side == ctx.for_color:
-		if stand >= beta:
+	if in_check:
+		var check_cap := ctx.quiescence_depth + maxi(1, ctx.check_extension)
+		if qdepth >= check_cap:
 			return stand
 	else:
-		if stand <= alpha:
+		if qdepth >= ctx.quiescence_depth:
 			return stand
-	var tactics := _generate_tactics(state, side)
+		if side == ctx.for_color:
+			if stand >= beta:
+				return stand
+		elif stand <= alpha:
+			return stand
+	var tactics: Array
+	if in_check:
+		tactics = generate_actions(state, side)
+	else:
+		tactics = _generate_tactics(state, side, checks_left > 0)
 	if tactics.is_empty():
+		if in_check:
+			return _result_score(1 - side, ctx.for_color)
 		return stand
 	_order_actions(tactics, "")
 	var other := 1 - side
 	if side == ctx.for_color:
-		var best := stand
+		var best := -INF if in_check else stand
 		for a in tactics:
 			var snap := _snapshot(state)
 			var ul := state.undo_stack.size()
 			var ok := apply_action(state, a)
 			var val := -INF
 			if ok:
-				val = _quiescence(state, alpha, beta, other, ctx, qdepth + 1)
+				var next_checks := maxi(0, checks_left - 1) if bool((a as Dictionary).get("gives_check", false)) else checks_left
+				val = _quiescence(state, alpha, beta, other, ctx, qdepth + 1, next_checks)
 			_restore(state, snap, ul)
 			if ctx.aborted:
 				return 0.0
@@ -1180,16 +1254,15 @@ static func _quiescence(state: PVMatch, alpha: float, beta: float, side: int, ct
 			if alpha >= beta:
 				break
 		return best
-	if stand <= alpha:
-		return stand
-	var worst := stand
+	var worst := INF if in_check else stand
 	for a in tactics:
 		var snap2 := _snapshot(state)
 		var ul2 := state.undo_stack.size()
 		var ok2 := apply_action(state, a)
 		var val2 := INF
 		if ok2:
-			val2 = _quiescence(state, alpha, beta, other, ctx, qdepth + 1)
+			var next_checks2 := maxi(0, checks_left - 1) if bool((a as Dictionary).get("gives_check", false)) else checks_left
+			val2 = _quiescence(state, alpha, beta, other, ctx, qdepth + 1, next_checks2)
 		_restore(state, snap2, ul2)
 		if ctx.aborted:
 			return 0.0
@@ -1207,15 +1280,17 @@ static func _search(state: PVMatch, depth: int, alpha: float, beta: float, side:
 	if state.over:
 		return _result_score(state.winner, ctx.for_color)
 	if depth <= 0:
-		if ctx.quiescence and qdepth < ctx.quiescence_depth:
-			return _quiescence(state, alpha, beta, side, ctx, qdepth)
+		if ctx.quiescence:
+			return _quiescence(state, alpha, beta, side, ctx, 0, ctx.check_extension)
 		return _evaluate_search(state, ctx.for_color, ctx.cfg)
 	var actions := generate_actions(state, side)
 	if actions.is_empty():
 		var other := 1 - side
 		var other_actions := generate_actions(state, other)
 		if other_actions.is_empty():
-			return _evaluate_search(state, ctx.for_color, ctx.cfg)
+			if _side_in_check(state, side):
+				return _result_score(other, ctx.for_color)
+			return 0.0
 		# That side has no turn on any board; let the other side act without spending depth.
 		return _search(state, depth, alpha, beta, other, ctx, qdepth)
 	var opp := 1 - side
@@ -1256,22 +1331,16 @@ static func _search(state: PVMatch, depth: int, alpha: float, beta: float, side:
 	return worst
 
 
-## Picks the bot's next action for `for_color` in `mt` without mutating `mt`.
-## `seed_value >= 0` makes tie-breaking / randomness reproducible.
-static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_value := -1) -> Dictionary:
-	if mt.over or (for_color != PV.WHITE and for_color != PV.BLACK):
-		return {}
-	var config := sanitize_config(cfg)
-	var state := mt.clone_for_search()
+static func _new_search_ctx(config: Dictionary, for_color: int, seed_value: int) -> SearchCtx:
 	var ctx := SearchCtx.new()
 	ctx.for_color = for_color
 	ctx.cfg = config
 	ctx.weights = config.get("weights", default_weights())
+	ctx.eval_params = _resolved_params(config.get("eval_params", null))
 	ctx.multiboard = bool(config.get("multiboard", true))
-	# Always keep at least a one-ply capture quiescence even when a custom
-	# difficulty disabled it, so no difficulty hangs pieces to a recapture.
-	ctx.quiescence = true
-	ctx.quiescence_depth = maxi(1, int(config.get("quiescence_depth", 1))) if bool(config.get("quiescence", false)) else 1
+	ctx.quiescence = bool(config.get("quiescence", false))
+	ctx.quiescence_depth = maxi(0, int(config.get("quiescence_depth", 1))) if ctx.quiescence else 0
+	ctx.check_extension = clampi(int(config.get("check_extension", 2)), 0, 4)
 	ctx.max_nodes = maxi(200, int(config.get("max_nodes", 5000)))
 	ctx.deadline_ms = Time.get_ticks_msec() + maxi(50, int(config.get("time_ms", 300)))
 	ctx.rng = RandomNumberGenerator.new()
@@ -1279,9 +1348,23 @@ static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_val
 		ctx.rng.seed = seed_value
 	else:
 		ctx.rng.randomize()
+	return ctx
+
+
+## Iterative-deepening root search. Every completed iteration evaluates every legal
+## root action (or proves it below the 95%-of-best threshold), and an interrupted
+## iteration is discarded so a timeout never yields a partial-order best move.
+static func _run_root_search(mt: PVMatch, cfg: Dictionary, for_color: int, seed_value: int, collect_all: bool) -> Dictionary:
+	var started_ms := Time.get_ticks_msec()
+	var config := sanitize_config(cfg)
+	var state := mt.clone_for_search()
+	var ctx := _new_search_ctx(config, for_color, seed_value)
+	# Measure the whole call (including clone/setup) against the configured budget
+	# and keep a small safety margin so a 6000 ms budget returns inside 6 s.
+	ctx.deadline_ms = started_ms + maxi(10, maxi(50, int(config.get("time_ms", 300))) - 25)
 	var root_actions := generate_actions(state, for_color)
 	if root_actions.is_empty():
-		return {}
+		return {"actions": [], "scores": {}, "best": 0.0}
 	# Seed-based shuffle so equal-priority root actions break ties reproducibly.
 	for i in range(root_actions.size() - 1, 0, -1):
 		var j := ctx.rng.randi_range(0, i)
@@ -1289,18 +1372,15 @@ static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_val
 		root_actions[i] = root_actions[j]
 		root_actions[j] = tmp
 	_order_actions(root_actions, "")
-	var randomness := clampf(float(config.get("randomness", 0.0)), 0.0, 1.0)
-	var window := randomness * RANDOM_WINDOW_SCALE
 	var max_depth := maxi(1, int(config.get("max_depth", 2)))
-	var best_action: Dictionary = {}
-	var partial_best: Dictionary = {}
-	var partial_score := -INF
-	var iteration := 1
-	while iteration <= max_depth:
+	var last_scores := {}
+	var last_best := -INF
+	var last_complete := false
+	for iteration in range(1, max_depth + 1):
 		if Time.get_ticks_msec() > ctx.deadline_ms or ctx.nodes > ctx.max_nodes:
 			break
 		var iter_scores := {}
-		var iter_best_score := -INF
+		var iter_best := -INF
 		var aborted_here := false
 		for a in root_actions:
 			if ctx.aborted or Time.get_ticks_msec() > ctx.deadline_ms:
@@ -1308,8 +1388,8 @@ static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_val
 				break
 			var key := action_key(a)
 			var threshold := -INF
-			if iter_best_score > -INF:
-				threshold = iter_best_score - window - 1e-6
+			if not collect_all and iter_best > -INF:
+				threshold = candidate_threshold(iter_best) - 1e-6
 			var snap := _snapshot(state)
 			var ul := state.undo_stack.size()
 			var ok := apply_action(state, a)
@@ -1317,36 +1397,24 @@ static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_val
 			if ok:
 				score = _search(state, iteration - 1, threshold, INF, 1 - for_color, ctx, 0)
 			_restore(state, snap, ul)
-			if ctx.aborted:
+			if ctx.aborted or Time.get_ticks_msec() > ctx.deadline_ms:
 				aborted_here = true
 				break
 			if not ok:
 				continue
 			if threshold > -INF and score <= threshold:
-				# Failed low against the candidate-window threshold: not a candidate.
+				# Failed low against the 95% threshold: proven outside the candidate set.
 				continue
 			iter_scores[key] = score
-			if score > iter_best_score:
-				iter_best_score = score
-			if score > partial_score:
-				partial_score = score
-				partial_best = a
+			if score > iter_best:
+				iter_best = score
 		if aborted_here:
 			break
 		if iter_scores.is_empty():
 			break
-		var cands: Array = []
-		for a in root_actions:
-			var key2 := action_key(a)
-			if iter_scores.has(key2) and float(iter_scores[key2]) >= iter_best_score - window - 1e-6:
-				cands.append(a)
-		if cands.is_empty():
-			for a in root_actions:
-				if action_key(a) == action_key(partial_best):
-					cands.append(a)
-					break
-		best_action = cands[ctx.rng.randi_range(0, cands.size() - 1)] if cands.size() > 1 else cands[0]
-		# Next iteration: best-scoring moves first (fail-low pruning gets much stronger).
+		last_scores = iter_scores.duplicate()
+		last_best = iter_best
+		last_complete = true
 		var order_scores := iter_scores
 		root_actions.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 			var sa := float(order_scores.get(action_key(a), -INF))
@@ -1354,9 +1422,88 @@ static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_val
 			if absf(sa - sb) > 1e-9:
 				return sa > sb
 			return float(a.get("_ord", 0.0)) > float(b.get("_ord", 0.0)))
-		if absf(iter_best_score) >= 500.0:
+		if absf(iter_best) >= EVAL_LIMIT:
 			break
-		iteration += 1
-	if best_action.is_empty():
-		best_action = partial_best if not partial_best.is_empty() else root_actions[0]
-	return _clean_action(best_action)
+	if not last_complete:
+		# Guarantee a complete static ranking even if the first timed iteration was cut
+		# short (for example an extremely slow custom split position).
+		last_scores = {}
+		last_best = -INF
+		for a in root_actions:
+			var snap2 := _snapshot(state)
+			var ul2 := state.undo_stack.size()
+			var ok2 := apply_action(state, a)
+			var sc := -INF
+			if ok2:
+				sc = _evaluate_search(state, for_color, config)
+			_restore(state, snap2, ul2)
+			if not ok2:
+				continue
+			last_scores[action_key(a)] = sc
+			if sc > last_best:
+				last_best = sc
+	return {"actions": root_actions, "scores": last_scores, "best": last_best, "cfg": config}
+
+
+## Picks the bot's next action for `for_color` in `mt` without mutating `mt`.
+## `seed_value >= 0` makes tie-breaking / randomness reproducible.
+static func choose_action(mt: PVMatch, cfg: Dictionary, for_color: int, seed_value := -1) -> Dictionary:
+	if mt.over or (for_color != PV.WHITE and for_color != PV.BLACK):
+		return {}
+	var res := _run_root_search(mt, cfg, for_color, seed_value, false)
+	var actions: Array = res.get("actions", [])
+	if actions.is_empty():
+		return {}
+	var scores: Dictionary = res.get("scores", {})
+	var best_score := float(res.get("best", -INF))
+	var config: Dictionary = res.get("cfg", sanitize_config(cfg))
+	var threshold := candidate_threshold(best_score) - 1e-6
+	var cands: Array = []
+	var top_cands: Array = []
+	for a in actions:
+		var key := action_key(a)
+		if not scores.has(key):
+			continue
+		var sc := float(scores[key])
+		if sc >= best_score - 1e-6:
+			top_cands.append(a)
+		if sc >= threshold:
+			cands.append(a)
+	var rng := RandomNumberGenerator.new()
+	if seed_value >= 0:
+		rng.seed = seed_value
+	else:
+		rng.randomize()
+	var randomness := clampf(float(config.get("randomness", 0.0)), 0.0, 1.0)
+	var hardest := String(config.get("id", "")) == "expert"
+	if hardest or randomness <= 0.0:
+		if top_cands.is_empty():
+			top_cands = cands
+		if top_cands.is_empty():
+			return _clean_action(actions[0])
+		return _clean_action(top_cands[rng.randi_range(0, top_cands.size() - 1)] if top_cands.size() > 1 else top_cands[0])
+	if cands.is_empty():
+		cands = top_cands
+	if cands.is_empty():
+		return _clean_action(actions[0])
+	return _clean_action(cands[rng.randi_range(0, cands.size() - 1)] if cands.size() > 1 else cands[0])
+
+
+## Developer helper: returns up to `limit` best legal actions with exact scores sorted
+## from best to worst (used by the Stockvish evaluator/debugger). Does not mutate `mt`.
+static func suggest_actions(mt: PVMatch, cfg: Dictionary, for_color: int, limit := 3, seed_value := -1) -> Array:
+	if mt.over or (for_color != PV.WHITE and for_color != PV.BLACK):
+		return []
+	var res := _run_root_search(mt, cfg, for_color, seed_value, true)
+	var actions: Array = res.get("actions", [])
+	var scores: Dictionary = res.get("scores", {})
+	var out: Array = []
+	for a in actions:
+		var key := action_key(a)
+		if scores.has(key):
+			out.append({"action": _clean_action(a), "score": float(scores[key])})
+	out.sort_custom(func(x: Dictionary, y: Dictionary) -> bool:
+		return float(x.get("score", -INF)) > float(y.get("score", -INF)))
+	if limit > 0 and out.size() > limit:
+		out.resize(limit)
+	return out

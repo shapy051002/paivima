@@ -151,7 +151,7 @@ SETTINGS_VOLUME,Volume
 SETTINGS_FULLSCREEN,Fullscreen
 SETTINGS_SHOW_LOG,Show move log in games
 SETTINGS_ANIMATIONS,Animations (rift pulses)
-SETTINGS_DEV_TOOLS,"Developer tools (random move, custom bot difficulty)"
+SETTINGS_DEV_TOOLS,"Developer tools (random move, Stockvish evaluator/debugger, custom bot difficulty)"
 SETTINGS_BOARD_VIEW,Board view (all boards)
 SETTINGS_POV_WHITE,White's point of view
 SETTINGS_POV_BLACK,Black's point of view
@@ -368,7 +368,7 @@ TOAST_BOT_MOVE_FAILED,The bot could not apply a legal action.
 TOAST_BOT_MOVED,Bot played: %s
 SETTINGS_CUSTOM_DIFF_OPEN,Edit custom bot difficulties...
 SETTINGS_CUSTOM_DIFF_TITLE,Custom bot difficulty
-SETTINGS_CUSTOM_DIFF_NOTE,"Edit the alpha-beta search parameters and heuristic weights, then save. Configurations whose predicted compute time exceeds the cap are rejected."
+SETTINGS_CUSTOM_DIFF_NOTE,"Edit Stockvish evaluator variables/constants and alpha-beta search parameters, then save. Configurations whose predicted compute time exceeds the 15-second cap are rejected."
 DEV_DIFF_NAME,Difficulty name
 DEV_DIFF_NAME_PLACEHOLDER,Custom
 DEV_DIFF_MAX_DEPTH,Search depth (plies)
@@ -378,10 +378,10 @@ DEV_DIFF_RANDOMNESS,Randomness
 DEV_DIFF_QUIESCENCE,Quiescence search
 DEV_DIFF_QUIESCENCE_DEPTH,Quiescence depth
 DEV_DIFF_MULTIBOARD,Multiboard awareness
-DEV_DIFF_HEURISTIC,Heuristic weights
-DEV_DIFF_WEIGHT_MATERIAL,Material (normalised ratio)
+DEV_DIFF_HEURISTIC,Evaluator weights
+DEV_DIFF_WEIGHT_MATERIAL,Material
 DEV_DIFF_WEIGHT_CENTER,Center control
-DEV_DIFF_WEIGHT_KING,King safety
+DEV_DIFF_WEIGHT_KING,King safety (check penalty)
 DEV_DIFF_WEIGHT_MOBILITY,Mobility
 DEV_DIFF_WEIGHT_TEMPORAL,Temporal potency
 DEV_DIFF_WEIGHT_SPATIAL,Spatial potency
@@ -397,12 +397,53 @@ DEV_DIFF_DELETED,Deleted custom difficulty.
 DEV_DIFF_SELECTED,Selected difficulty: %s
 DEV_DIFF_USING,Using %s
 DEV_DIFF_ERR_NAME,Enter a difficulty name (1-32 characters).
-DEV_DIFF_ERR_DEPTH,Search depth must be a whole number from 1 to 5.
-DEV_DIFF_ERR_TIME,Time budget must be from 50 to 3000 ms.
-DEV_DIFF_ERR_NODES,Node budget must be a whole number from 200 to 80000.
+DEV_DIFF_ERR_DEPTH,Search depth must be a whole number from 1 to 8.
+DEV_DIFF_ERR_TIME,Time budget must be from 50 to 15000 ms.
+DEV_DIFF_ERR_NODES,Node budget must be a whole number from 200 to 2000000.
 DEV_DIFF_ERR_RANDOM,Randomness must be between 0 and 1.
 DEV_DIFF_ERR_WEIGHT,Every heuristic weight must be a number between 0 and 5.
 DEV_DIFF_ERR_TIME_HIGH,"Rejected: predicted compute time is %d ms, above the %d ms cap. Reduce depth, time or nodes."
 DEV_DIFF_SEARCH,Alpha-beta search
 TOAST_SELECT_RB,Select a Rook or Bishop first.
 DEV_DIFF_ROW,%s%s   depth %d / %d ms / %d nodes
+STOCKVISH_OPEN,Stockvish debug
+STOCKVISH_TITLE,Stockvish — evaluator & debugger
+STOCKVISH_NOTE,"Inspect both-colour evaluations and suggested best moves per board, edit every evaluator variable and constant, re-run, or save the edited configuration as a custom difficulty. Configurations whose predicted move calculation time exceeds 15 seconds are rejected."
+STOCKVISH_RERUN,Re-run evaluation
+STOCKVISH_SELFPLAY,Start self-play
+STOCKVISH_SELFPLAY_STOP,Stop self-play
+STOCKVISH_CLOSE,Close
+STOCKVISH_RESULTS,Evaluations and best moves
+STOCKVISH_BOARD_EVAL,%s — White eval %+.2f / Black eval %+.2f
+STOCKVISH_MATCH_EVAL,Match eval — White %+.2f / Black %+.2f
+STOCKVISH_BEST_HEADER,Suggested best moves — %s
+STOCKVISH_BEST_LINE,%d. %s  (%+.2f)
+STOCKVISH_NO_MOVES,No legal moves.
+STOCKVISH_SELFPLAY_ON,Stockvish self-play running with the current edited configuration.
+STOCKVISH_SELFPLAY_OFF,Stockvish self-play stopped.
+STOCKVISH_SELFPLAY_MOVED,Stockvish self-play: %s
+STOCKVISH_ERR_RUN,Cannot run: %s
+STOCKVISH_SAVE_DIFFICULTY,Create custom difficulty
+STOCKVISH_ACTION_MOVE,%s: %s → %s
+STOCKVISH_ACTION_CROSS,%s: %s → %s:%s
+STOCKVISH_ACTION_TT,%s: %s (time travel to %d)
+STOCKVISH_ACTION_SPLIT,%s: %s split %s / %s
+DEV_DIFF_EVAL_PARAMS,Evaluator variables and constants
+DEV_DIFF_CHECK_EXTENSION,Check extension (plies)
+DEV_DIFF_ERR_PARAM,Every evaluator constant must be a number within its allowed range.
+DEV_DIFF_ERR_CHECK,Check extension must be a whole number from 0 to 4.
+DEV_DIFF_ERR_QDEPTH,Quiescence depth must be a whole number from 0 to 3.
+STOCKVISH_PIECE_PAWN,Pawn value
+STOCKVISH_PIECE_KNIGHT,Knight value
+STOCKVISH_PIECE_BISHOP,Bishop value
+STOCKVISH_PIECE_ROOK,Rook value
+STOCKVISH_PIECE_QUEEN,Queen value
+STOCKVISH_TEMPORAL_MULT,Temporal multiplier
+STOCKVISH_SPATIAL_MULT,Spatial multiplier
+STOCKVISH_POCKET_FACTOR,Enemy-pocket value factor
+STOCKVISH_CENTER_ATTACK_FACTOR,Center attacker factor
+STOCKVISH_CENTER_DECAY,Center decay (moves)
+STOCKVISH_CENTER_MIN_FACTOR,Center minimum factor
+STOCKVISH_CENTER_HORIZON,Center decay horizon (moves)
+STOCKVISH_CENTER_CASTLE_WEIGHT,Castling decay weight
+STOCKVISH_EVAL_SCALE,Evaluation scale

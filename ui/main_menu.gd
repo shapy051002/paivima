@@ -556,22 +556,27 @@ func _build_diff_editor() -> void:
 	var weight_defs := [
 		["material", "DEV_DIFF_WEIGHT_MATERIAL", 1.0],
 		["center", "DEV_DIFF_WEIGHT_CENTER", PVBot.DEFAULT_CENTER_WEIGHT],
-		["king_safety", "DEV_DIFF_WEIGHT_KING", 0.25],
+		["king_safety", "DEV_DIFF_WEIGHT_KING", PVBot.DEFAULT_KING_SAFETY_WEIGHT],
 		["mobility", "DEV_DIFF_WEIGHT_MOBILITY", 0.12],
-		["temporal", "DEV_DIFF_WEIGHT_TEMPORAL", 0.12],
-		["spatial", "DEV_DIFF_WEIGHT_SPATIAL", 0.12],
-		["pocket", "DEV_DIFF_WEIGHT_POCKET", 0.08],
 	]
 	for wd in weight_defs:
 		_diff_spin_row(v, String(wd[1]), "w_" + String(wd[0]), 0.0, 5.0, 0.01, float(wd[2]))
 
+	_section(v, Loc.t("DEV_DIFF_EVAL_PARAMS"))
+	for def in PVBot.EVAL_PARAM_DEFS:
+		var d: Dictionary = def
+		var key := String(d["key"])
+		_diff_spin_row(v, String(d["label"]), "p_" + key,
+			float(d["min"]), float(d["max"]), float(d.get("step", 0.05)), float(d["default"]))
+
 	_section(v, Loc.t("DEV_DIFF_SEARCH"))
 	_diff_spin_row(v, "DEV_DIFF_MAX_DEPTH", "max_depth", 1, PVBot.MAX_DEPTH, 1, 2)
 	_diff_spin_row(v, "DEV_DIFF_TIME_MS", "time_ms", 50, PVBot.MAX_TIME_MS, 50, 300)
-	_diff_spin_row(v, "DEV_DIFF_MAX_NODES", "max_nodes", 200, PVBot.MAX_NODES, 100, 5000)
+	_diff_spin_row(v, "DEV_DIFF_MAX_NODES", "max_nodes", 200, PVBot.MAX_NODES, 1000, 5000)
 	_diff_spin_row(v, "DEV_DIFF_RANDOMNESS", "randomness", 0.0, 1.0, 0.05, 0.0)
-	_diff_check_row(v, "DEV_DIFF_QUIESCENCE", "quiescence", false)
-	_diff_spin_row(v, "DEV_DIFF_QUIESCENCE_DEPTH", "quiescence_depth", 0, 3, 1, 1)
+	_diff_check_row(v, "DEV_DIFF_QUIESCENCE", "quiescence", true)
+	_diff_spin_row(v, "DEV_DIFF_QUIESCENCE_DEPTH", "quiescence_depth", 0, 3, 1, 2)
+	_diff_spin_row(v, "DEV_DIFF_CHECK_EXTENSION", "check_extension", 0, 4, 1, 2)
 	_diff_check_row(v, "DEV_DIFF_MULTIBOARD", "multiboard", true)
 
 	_diff_predicted = Label.new()
@@ -628,7 +633,7 @@ func _open_diff_editor() -> void:
 	if _diff_overlay == null:
 		return
 	var template: Dictionary = PVBot.base_difficulties()[1]
-	for key in ["max_depth", "time_ms", "max_nodes", "randomness", "quiescence_depth"]:
+	for key in ["max_depth", "time_ms", "max_nodes", "randomness", "quiescence_depth", "check_extension"]:
 		if _diff_fields.has(key):
 			(_diff_fields[key] as SpinBox).set_value_no_signal(float(template.get(key, 0)))
 	for key in ["quiescence", "multiboard"]:
@@ -638,6 +643,11 @@ func _open_diff_editor() -> void:
 	for wk in PVBot.WEIGHT_KEYS:
 		if _diff_fields.has("w_" + String(wk)):
 			(_diff_fields["w_" + String(wk)] as SpinBox).set_value_no_signal(float(weights.get(wk, 0.0)))
+	var eval_params: Dictionary = template.get("eval_params", PVBot.default_eval_params())
+	for def in PVBot.EVAL_PARAM_DEFS:
+		var pk := "p_" + String((def as Dictionary)["key"])
+		if _diff_fields.has(pk):
+			(_diff_fields[pk] as SpinBox).set_value_no_signal(float(eval_params.get(String((def as Dictionary)["key"]), 0.0)))
 	if _diff_fields.has("name"):
 		(_diff_fields["name"] as LineEdit).text = ""
 	_show_diff_message("", false)
@@ -651,6 +661,11 @@ func _collect_diff_config() -> Dictionary:
 	for key in PVBot.WEIGHT_KEYS:
 		var sb: SpinBox = _diff_fields.get("w_" + String(key), null)
 		weights[key] = sb.value if sb != null else 0.0
+	var eval_params := {}
+	for def in PVBot.EVAL_PARAM_DEFS:
+		var pkey := String((def as Dictionary)["key"])
+		var psb: SpinBox = _diff_fields.get("p_" + pkey, null)
+		eval_params[pkey] = psb.value if psb != null else float((def as Dictionary)["default"])
 	return {
 		"name": (_diff_fields["name"] as LineEdit).text if _diff_fields.has("name") else "",
 		"max_depth": int((_diff_fields["max_depth"] as SpinBox).value),
@@ -659,8 +674,10 @@ func _collect_diff_config() -> Dictionary:
 		"randomness": float((_diff_fields["randomness"] as SpinBox).value),
 		"quiescence": (_diff_fields["quiescence"] as CheckButton).button_pressed,
 		"quiescence_depth": int((_diff_fields["quiescence_depth"] as SpinBox).value),
+		"check_extension": int((_diff_fields["check_extension"] as SpinBox).value),
 		"multiboard": (_diff_fields["multiboard"] as CheckButton).button_pressed,
 		"weights": weights,
+		"eval_params": eval_params,
 	}
 
 

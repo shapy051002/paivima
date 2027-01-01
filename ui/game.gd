@@ -103,6 +103,16 @@ var _host_finish_sent := false
 var _bot: BotDirector = null
 var _bot_view_override := -1
 var _suppress_bot := false
+# Stockvish developer evaluator / debugger / custom difficulty workflow
+var _stock_btn: Button = null
+var _stock_overlay: Control = null
+var _stock_fields: Dictionary = {}
+var _stock_result: RichTextLabel = null
+var _stock_message: Label = null
+var _stock_predicted: Label = null
+var _stock_selfplay_btn: Button = null
+var _stock_selfplay := false
+var _stock_selfplay_next_ms := 0
 
 
 func _ready() -> void:
@@ -175,6 +185,15 @@ func _rebuild_ui() -> void:
 	_last_board_count = -1
 	_log_sig = ""
 	_panel_open = false
+	_stock_selfplay = false
+	_suppress_bot = false
+	_stock_btn = null
+	_stock_overlay = null
+	_stock_result = null
+	_stock_message = null
+	_stock_predicted = null
+	_stock_selfplay_btn = null
+	_stock_fields.clear()
 	theme = UITheme.build(App.font_scale())
 	_build_ui()
 	_refresh()
@@ -227,6 +246,7 @@ func _build_ui() -> void:
 		_right_panel = _build_right_panel() as PanelContainer
 		row.add_child(_right_panel)
 	_build_overlays()
+	_build_stockvish()
 	_apply_panel_zoom()
 
 
@@ -636,6 +656,10 @@ func _build_right_panel() -> Control:
 	btn_undo = _action_button(tools_row, Loc.t("GAME_ACT_UNDO"), _undo_move)
 	btn_undo.theme_type_variation = "GhostButton"
 	btn_undo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stock_btn = _action_button(tools_row, Loc.t("STOCKVISH_OPEN"), _open_stockvish)
+	_stock_btn.theme_type_variation = "GhostButton"
+	_stock_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stock_btn.visible = bool(App.settings.get("dev_tools", false)) and not Net.online
 	tools_row.visible = not Net.online
 	v.add_child(tools_row)
 
@@ -820,6 +844,535 @@ func _build_overlays() -> void:
 				Net.stop()
 			App.goto(App.MENU))
 	add_child(result_dialog)
+
+
+
+# ============================================================ Stockvish dev tools
+## Developer evaluator/debugger accessible from the game sidebar when Dev tools is on.
+## Shows both-colour Stockvish evaluations per board, suggested best moves, editable
+## evaluator constants/search settings, a 15-second predicted-compute guard when saving
+## a custom difficulty, and an automated self-play/debug loop.
+func _build_stockvish() -> void:
+	_stock_fields.clear()
+	_stock_overlay = null
+	_stock_result = null
+	_stock_message = null
+	_stock_predicted = null
+	_stock_selfplay_btn = null
+	if Net.online or not bool(App.settings.get("dev_tools", false)):
+		return
+	_stock_overlay = Control.new()
+	_stock_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stock_overlay.visible = false
+	add_child(_stock_overlay)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.03, 0.05, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stock_overlay.add_child(dim)
+	var panel := PanelContainer.new()
+	if _compact:
+		var margin := MarginContainer.new()
+		margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+		for side in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + side, 8)
+		_stock_overlay.add_child(margin)
+		margin.add_child(panel)
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	else:
+		var center := CenterContainer.new()
+		center.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_stock_overlay.add_child(center)
+		center.add_child(panel)
+		panel.custom_minimum_size = Vector2(760, 660)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	if not _compact:
+		scroll.custom_minimum_size = Vector2(760, 660)
+	panel.add_child(scroll)
+	UITheme.style_scrollbar(scroll.get_v_scroll_bar(), 7)
+	var pad := MarginContainer.new()
+	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pad.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pad.add_theme_constant_override("margin_left", 14)
+	pad.add_theme_constant_override("margin_right", 16)
+	pad.add_theme_constant_override("margin_top", 12)
+	pad.add_theme_constant_override("margin_bottom", 12)
+	scroll.add_child(pad)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 8)
+	pad.add_child(v)
+	var head := Label.new()
+	head.text = Loc.t("STOCKVISH_TITLE")
+	head.theme_type_variation = "ScreenTitle"
+	head.add_theme_font_size_override("font_size", 25 if _compact else 28)
+	if _compact:
+		head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(head)
+	var note := Label.new()
+	note.text = Loc.t("STOCKVISH_NOTE")
+	note.theme_type_variation = "Muted"
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(note)
+	var rerun_btn := Button.new()
+	rerun_btn.text = Loc.t("STOCKVISH_RERUN")
+	rerun_btn.theme_type_variation = "AccentButton"
+	rerun_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rerun_btn.custom_minimum_size.y = 44
+	rerun_btn.pressed.connect(_stock_rerun)
+	_stock_selfplay_btn = Button.new()
+	_stock_selfplay_btn.text = Loc.t("STOCKVISH_SELFPLAY")
+	_stock_selfplay_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stock_selfplay_btn.custom_minimum_size.y = 44
+	_stock_selfplay_btn.pressed.connect(_stock_toggle_selfplay)
+	var close_btn := Button.new()
+	close_btn.text = Loc.t("STOCKVISH_CLOSE")
+	close_btn.custom_minimum_size = Vector2(0, 44)
+	close_btn.pressed.connect(_close_stockvish)
+	if _compact:
+		# Narrow screens: stack the primary action and pair the other two so the
+		# overlay never forces horizontal overflow.
+		v.add_child(rerun_btn)
+		var compact_row := HBoxContainer.new()
+		compact_row.add_theme_constant_override("separation", 8)
+		compact_row.add_child(_stock_selfplay_btn)
+		compact_row.add_child(close_btn)
+		v.add_child(compact_row)
+	else:
+		var action_row := HBoxContainer.new()
+		action_row.add_theme_constant_override("separation", 8)
+		action_row.add_child(rerun_btn)
+		action_row.add_child(_stock_selfplay_btn)
+		action_row.add_child(close_btn)
+		v.add_child(action_row)
+	_heading(v, Loc.t("STOCKVISH_RESULTS"))
+	_stock_result = RichTextLabel.new()
+	_stock_result.fit_content = true
+	_stock_result.scroll_active = false
+	_stock_result.selection_enabled = true
+	_stock_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_stock_result.custom_minimum_size = Vector2(0, 150)
+	_stock_result.add_theme_font_size_override("normal_font_size", 14 if _compact else 13)
+	v.add_child(_stock_result)
+	_stock_message = Label.new()
+	_stock_message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_stock_message)
+	_stock_predicted = Label.new()
+	_stock_predicted.theme_type_variation = "ValueLabel"
+	_stock_predicted.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_stock_predicted)
+	_stock_line_row(v, "DEV_DIFF_NAME", "name", "")
+	_heading(v, Loc.t("DEV_DIFF_HEURISTIC"))
+	for wk in PVBot.WEIGHT_KEYS:
+		var key := String(wk)
+		_stock_spin_row(v, _stock_weight_label(key), "w_" + key, 0.0, 5.0, 0.01, 1.0)
+	_heading(v, Loc.t("DEV_DIFF_EVAL_PARAMS"))
+	for def in PVBot.EVAL_PARAM_DEFS:
+		var d: Dictionary = def
+		var pkey := String(d["key"])
+		_stock_spin_row(v, String(d["label"]), "p_" + pkey,
+			float(d["min"]), float(d["max"]), float(d.get("step", 0.05)), float(d["default"]))
+	_heading(v, Loc.t("DEV_DIFF_SEARCH"))
+	_stock_spin_row(v, "DEV_DIFF_MAX_DEPTH", "max_depth", 1, PVBot.MAX_DEPTH, 1, 2)
+	_stock_spin_row(v, "DEV_DIFF_TIME_MS", "time_ms", 50, PVBot.MAX_TIME_MS, 50, 300)
+	_stock_spin_row(v, "DEV_DIFF_MAX_NODES", "max_nodes", 200, PVBot.MAX_NODES, 1000, 5000)
+	_stock_spin_row(v, "DEV_DIFF_RANDOMNESS", "randomness", 0.0, 1.0, 0.05, 0.0)
+	_stock_check_row(v, "DEV_DIFF_QUIESCENCE", "quiescence", true)
+	_stock_spin_row(v, "DEV_DIFF_QUIESCENCE_DEPTH", "quiescence_depth", 0, 3, 1, 1)
+	_stock_spin_row(v, "DEV_DIFF_CHECK_EXTENSION", "check_extension", 0, 4, 1, 2)
+	_stock_check_row(v, "DEV_DIFF_MULTIBOARD", "multiboard", true)
+	var save_btn := Button.new()
+	save_btn.text = Loc.t("STOCKVISH_SAVE_DIFFICULTY")
+	save_btn.theme_type_variation = "AccentButton"
+	save_btn.custom_minimum_size.y = 44
+	save_btn.pressed.connect(_stock_save_difficulty)
+	v.add_child(save_btn)
+
+
+func _stock_weight_label(key: String) -> String:
+	match key:
+		"material":
+			return "DEV_DIFF_WEIGHT_MATERIAL"
+		"center":
+			return "DEV_DIFF_WEIGHT_CENTER"
+		"king_safety":
+			return "DEV_DIFF_WEIGHT_KING"
+		"mobility":
+			return "DEV_DIFF_WEIGHT_MOBILITY"
+	return key
+
+
+func _stock_spin_row(parent: Control, label_key: String, field: String, lo: float, hi: float, step: float, value: float) -> void:
+	var sb := SpinBox.new()
+	sb.min_value = lo
+	sb.max_value = hi
+	sb.step = step
+	sb.value = value
+	sb.custom_minimum_size.x = 120 if not _compact else 0
+	sb.value_changed.connect(func(_v: float) -> void: _update_stock_predicted())
+	_stock_fields[field] = sb
+	var lbl := Label.new()
+	lbl.text = Loc.t(label_key)
+	if _compact:
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 3)
+		box.add_child(lbl)
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_child(sb)
+		parent.add_child(box)
+	else:
+		lbl.custom_minimum_size = Vector2(250, 0)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		row.add_child(lbl)
+		row.add_child(sb)
+		parent.add_child(row)
+
+
+func _stock_check_row(parent: Control, label_key: String, field: String, value: bool) -> void:
+	var cb := CheckButton.new()
+	cb.text = Loc.t(label_key)
+	cb.button_pressed = value
+	cb.toggled.connect(func(_on: bool) -> void: _update_stock_predicted())
+	_stock_fields[field] = cb
+	parent.add_child(cb)
+
+
+func _stock_line_row(parent: Control, label_key: String, field: String, placeholder: String) -> void:
+	var le := LineEdit.new()
+	le.placeholder_text = Loc.t(placeholder) if placeholder != "" else ""
+	le.max_length = 32
+	le.text_changed.connect(func(_t: String) -> void:
+		if _stock_message != null:
+			_stock_message.text = "")
+	_stock_fields[field] = le
+	var lbl := Label.new()
+	lbl.text = Loc.t(label_key)
+	if _compact:
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 3)
+		box.add_child(lbl)
+		le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_child(le)
+		parent.add_child(box)
+	else:
+		lbl.custom_minimum_size = Vector2(250, 0)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		row.add_child(lbl)
+		le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(le)
+		parent.add_child(row)
+
+
+func _stock_apply_config(cfg: Dictionary) -> void:
+	for key in ["max_depth", "time_ms", "max_nodes", "randomness", "quiescence_depth", "check_extension"]:
+		if _stock_fields.has(key):
+			(_stock_fields[key] as SpinBox).set_value_no_signal(float(cfg.get(key, 0)))
+	for key in ["quiescence", "multiboard"]:
+		if _stock_fields.has(key):
+			(_stock_fields[key] as CheckButton).set_pressed_no_signal(bool(cfg.get(key, false)))
+	var weights: Dictionary = cfg.get("weights", PVBot.default_weights())
+	for wk in PVBot.WEIGHT_KEYS:
+		var key := "w_" + String(wk)
+		if _stock_fields.has(key):
+			(_stock_fields[key] as SpinBox).set_value_no_signal(float(weights.get(wk, 0.0)))
+	var eval_params: Dictionary = cfg.get("eval_params", PVBot.default_eval_params())
+	for def in PVBot.EVAL_PARAM_DEFS:
+		var pkey := "p_" + String((def as Dictionary)["key"])
+		if _stock_fields.has(pkey):
+			(_stock_fields[pkey] as SpinBox).set_value_no_signal(float(eval_params.get(String((def as Dictionary)["key"]), 0.0)))
+
+
+func _stock_collect_config() -> Dictionary:
+	var weights := {}
+	for wk in PVBot.WEIGHT_KEYS:
+		var wsb: SpinBox = _stock_fields.get("w_" + String(wk), null)
+		weights[String(wk)] = wsb.value if wsb != null else 0.0
+	var eval_params := {}
+	for def in PVBot.EVAL_PARAM_DEFS:
+		var key := String((def as Dictionary)["key"])
+		var psb: SpinBox = _stock_fields.get("p_" + key, null)
+		eval_params[key] = psb.value if psb != null else float((def as Dictionary)["default"])
+	var name_le: LineEdit = _stock_fields.get("name", null)
+	var depth_sb: SpinBox = _stock_fields.get("max_depth", null)
+	var time_sb: SpinBox = _stock_fields.get("time_ms", null)
+	var nodes_sb: SpinBox = _stock_fields.get("max_nodes", null)
+	var rnd_sb: SpinBox = _stock_fields.get("randomness", null)
+	var qd_sb: SpinBox = _stock_fields.get("quiescence_depth", null)
+	var ce_sb: SpinBox = _stock_fields.get("check_extension", null)
+	var q_cb: CheckButton = _stock_fields.get("quiescence", null)
+	var mb_cb: CheckButton = _stock_fields.get("multiboard", null)
+	return {
+		"id": "stockvish_debug", "title_key": "",
+		"name": name_le.text if name_le != null else "",
+		"max_depth": int(depth_sb.value) if depth_sb != null else 2,
+		"time_ms": int(time_sb.value) if time_sb != null else 300,
+		"max_nodes": int(nodes_sb.value) if nodes_sb != null else 5000,
+		"randomness": float(rnd_sb.value) if rnd_sb != null else 0.0,
+		"quiescence": q_cb.button_pressed if q_cb != null else true,
+		"quiescence_depth": int(qd_sb.value) if qd_sb != null else 1,
+		"check_extension": int(ce_sb.value) if ce_sb != null else 2,
+		"multiboard": mb_cb.button_pressed if mb_cb != null else true,
+		"weights": weights,
+		"eval_params": eval_params,
+	}
+
+
+func _stock_error_text(res: Dictionary) -> String:
+	var key := String(res.get("error_key", ""))
+	if key == "DEV_DIFF_ERR_TIME_HIGH":
+		return Loc.t(key, [int(res.get("predicted_ms", 0)), PVBot.MAX_PREDICTED_MS])
+	return Loc.t(key)
+
+
+func _stock_set_message(text: String, bad: bool) -> void:
+	if _stock_message == null:
+		return
+	_stock_message.text = text
+	_stock_message.add_theme_color_override("font_color", Color("#ff8a8a") if bad else Color("#8fd3ff"))
+
+
+func _update_stock_predicted() -> void:
+	if _stock_predicted == null or _stock_fields.is_empty():
+		return
+	var predicted := PVBot.estimate_compute_ms(_stock_collect_config())
+	_stock_predicted.text = Loc.t("DEV_DIFF_PREDICTED", [predicted, PVBot.MAX_PREDICTED_MS])
+	_stock_predicted.add_theme_color_override("font_color",
+		Color("#ff8a8a") if predicted > PVBot.MAX_PREDICTED_MS else Color("#b9a88f"))
+
+
+func _open_stockvish() -> void:
+	if _stock_overlay == null:
+		return
+	var cfg: Dictionary = PVBot.find_difficulty(String(App.settings.get("bot_difficulty", "normal")),
+		App.settings.get("custom_difficulties", []))
+	_stock_apply_config(cfg)
+	if _stock_fields.has("name"):
+		(_stock_fields["name"] as LineEdit).text = ""
+	_stock_set_message("", false)
+	_update_stock_predicted()
+	_stock_overlay.visible = true
+	_stock_rerun()
+
+
+func _close_stockvish() -> void:
+	if _stock_selfplay:
+		_stock_stop_selfplay(false)
+	if _stock_overlay != null:
+		_stock_overlay.visible = false
+
+
+func _stock_rerun() -> void:
+	if _stock_overlay == null or not _stock_overlay.visible:
+		return
+	var cfg := _stock_collect_config()
+	if String(cfg.get("name", "")).strip_edges() == "":
+		cfg["name"] = "Stockvish"
+	var res := PVBot.validate_config(cfg)
+	if not bool(res.get("ok", false)):
+		_stock_set_message(_stock_error_text(res), true)
+		return
+	_stock_set_message("", false)
+	_stock_render(cfg, true)
+
+
+func _stock_render(cfg: Dictionary, with_suggestions: bool) -> void:
+	if _stock_result == null:
+		return
+	var lines := PackedStringArray()
+	if mt != null and not mt.games.is_empty():
+		var match_w := PVBot.evaluate_match(mt, PV.WHITE, cfg)
+		var match_b := PVBot.evaluate_match(mt, PV.BLACK, cfg)
+		lines.append(Loc.t("STOCKVISH_MATCH_EVAL", [match_w, match_b]))
+		for g in mt.games:
+			var ev_w := PVBot.evaluate_board(g.board, PV.WHITE, cfg)
+			var ev_b := PVBot.evaluate_board(g.board, PV.BLACK, cfg)
+			lines.append(Loc.t("STOCKVISH_BOARD_EVAL", [g.name, ev_w, ev_b]))
+	if with_suggestions and mt != null:
+		var focus: PVGame = null
+		for g in mt.games:
+			if g.uid == _detail_uid:
+				focus = g
+				break
+		if focus == null or focus.status != PVGame.ACTIVE:
+			for g in mt.games:
+				if g.status == PVGame.ACTIVE:
+					focus = g
+					break
+		if focus != null:
+			var side := focus.board.turn
+			var who := "%s (%s)" % [focus.name, PV.color_name(side)]
+			lines.append(Loc.t("STOCKVISH_BEST_HEADER", [who]))
+			var sug := PVBot.suggest_actions(mt, cfg, side, 3, 1)
+			if sug.is_empty():
+				lines.append(Loc.t("STOCKVISH_NO_MOVES"))
+			else:
+				for i in sug.size():
+					var item: Dictionary = sug[i]
+					lines.append(Loc.t("STOCKVISH_BEST_LINE", [
+						i + 1, _stock_action_text(mt, item.get("action", {})),
+						float(item.get("score", 0.0)),
+					]))
+	_stock_result.text = "\n".join(lines)
+
+
+func _stock_action_text(mt: PVMatch, a: Dictionary) -> String:
+	var kind := String(a.get("type", ""))
+	var g: PVGame = mt.game_by_uid(int(a.get("uid", -1)))
+	var gname := g.name if g != null else "?"
+	match kind:
+		"move":
+			var m := int(a.get("move", -1))
+			return Loc.t("STOCKVISH_ACTION_MOVE", [gname, PV.sq_name(PV.mv_from(m)), PV.sq_name(PV.mv_to(m))])
+		"cross":
+			var dg: PVGame = mt.game_by_uid(int(a.get("dst_uid", -1)))
+			var dname := dg.name if dg != null else "?"
+			return Loc.t("STOCKVISH_ACTION_CROSS", [gname, PV.sq_name(int(a.get("sq", 0))),
+				dname, PV.sq_name(int(a.get("dst_sq", 0)))])
+		"time_travel":
+			return Loc.t("STOCKVISH_ACTION_TT", [gname, PV.sq_name(int(a.get("sq", 0))),
+				int(a.get("target", 0))])
+		"split":
+			return Loc.t("STOCKVISH_ACTION_SPLIT", [gname, PV.sq_name(int(a.get("sq", 0))),
+				PV.mv_uci(int(a.get("m1", 0))), PV.mv_uci(int(a.get("m2", 0)))])
+	return str(a)
+
+
+func _stock_save_difficulty() -> void:
+	var cfg := _stock_collect_config()
+	var res := PVBot.validate_config(cfg)
+	if not bool(res.get("ok", false)):
+		_stock_set_message(_stock_error_text(res), true)
+		return
+	var name_text := String(cfg["name"]).strip_edges()
+	cfg["name"] = name_text
+	var slug := ""
+	var lowered := name_text.to_lower()
+	for i in lowered.length():
+		var ch := lowered[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9"):
+			slug += ch
+		elif ch == " " or ch == "-" or ch == "_":
+			slug += "_"
+	if slug == "":
+		slug = "custom"
+	var base_id := "custom_" + slug
+	var existing: Array = App.settings.get("custom_difficulties", [])
+	var custom_id := base_id
+	var suffix := 2
+	while PVBot.DIFFICULTY_IDS.has(custom_id) or _stock_custom_id_exists(existing, custom_id):
+		custom_id = "%s_%d" % [base_id, suffix]
+		suffix += 1
+	cfg["id"] = custom_id
+	cfg["title_key"] = ""
+	var list: Array = existing.duplicate(true)
+	list.append(cfg)
+	App.set_setting("custom_difficulties", list)
+	App.set_setting("bot_difficulty", custom_id)
+	_stock_set_message(Loc.t("DEV_DIFF_SAVED", [name_text]), false)
+
+
+func _stock_custom_id_exists(list: Array, id: String) -> bool:
+	for entry in list:
+		if entry is Dictionary and String((entry as Dictionary).get("id", "")) == id:
+			return true
+	return false
+
+
+func _stock_update_selfplay_button() -> void:
+	if _stock_selfplay_btn != null:
+		_stock_selfplay_btn.text = Loc.t("STOCKVISH_SELFPLAY_STOP" if _stock_selfplay else "STOCKVISH_SELFPLAY")
+
+
+func _stock_stop_selfplay(show_message: bool) -> void:
+	_stock_selfplay = false
+	_stock_selfplay_next_ms = 0
+	_suppress_bot = false
+	if _stock_selfplay_btn != null:
+		_stock_update_selfplay_button()
+	if show_message and _stock_overlay != null and _stock_overlay.visible:
+		_stock_set_message(Loc.t("STOCKVISH_SELFPLAY_OFF"), false)
+	if show_message:
+		_schedule_bot()
+
+
+func _stock_toggle_selfplay() -> void:
+	if _stock_selfplay:
+		_stock_stop_selfplay(true)
+		return
+	var cfg := _stock_collect_config()
+	if String(cfg.get("name", "")).strip_edges() == "":
+		cfg["name"] = "Stockvish"
+	var res := PVBot.validate_config(cfg)
+	if not bool(res.get("ok", false)):
+		_stock_set_message(_stock_error_text(res), true)
+		return
+	_stock_selfplay = true
+	_stock_selfplay_next_ms = 0
+	_suppress_bot = true
+	if _bot != null:
+		_bot.cancel()
+	_stock_update_selfplay_button()
+	_stock_set_message(Loc.t("STOCKVISH_SELFPLAY_ON"), false)
+
+
+func _stock_tick_selfplay() -> void:
+	if Net.online:
+		_stock_selfplay = false
+		_suppress_bot = false
+		_stock_update_selfplay_button()
+		return
+	if mt.over:
+		_stock_selfplay = false
+		_suppress_bot = false
+		_stock_update_selfplay_button()
+		if _stock_overlay != null and _stock_overlay.visible:
+			_stock_set_message(Loc.t("STOCKVISH_SELFPLAY_OFF"), false)
+		return
+	if not mt.split_pending.is_empty():
+		return
+	if Time.get_ticks_msec() < _stock_selfplay_next_ms:
+		return
+	var cfg := _stock_collect_config()
+	if String(cfg.get("name", "")).strip_edges() == "":
+		cfg["name"] = "Stockvish"
+	var res := PVBot.validate_config(cfg)
+	if not bool(res.get("ok", false)):
+		_stock_selfplay = false
+		_suppress_bot = false
+		_stock_update_selfplay_button()
+		_stock_set_message(Loc.t("STOCKVISH_ERR_RUN", [_stock_error_text(res)]), true)
+		return
+	var turn_has := [false, false]
+	for g in mt.games:
+		if g.status == PVGame.ACTIVE:
+			turn_has[g.board.turn] = true
+	var preferred := (mt.global_turn - 1) % 2
+	var side := preferred if turn_has[preferred] else (1 - preferred if turn_has[1 - preferred] else -1)
+	if side < 0:
+		_stock_selfplay = false
+		_suppress_bot = false
+		_stock_update_selfplay_button()
+		return
+	var act := PVBot.choose_action(mt, cfg, side)
+	if act.is_empty():
+		_stock_selfplay = false
+		_suppress_bot = false
+		_stock_update_selfplay_button()
+		return
+	var acted_text := _stock_action_text(mt, act)
+	if not PVBot.apply_action(mt, act):
+		_stock_selfplay = false
+		_suppress_bot = false
+		_stock_update_selfplay_button()
+		return
+	_stock_selfplay_next_ms = Time.get_ticks_msec() + 350
+	if _stock_overlay != null and _stock_overlay.visible:
+		_stock_set_message(Loc.t("STOCKVISH_SELFPLAY_MOVED", [acted_text]), false)
+		_stock_render(cfg, false)
 
 
 ## Places the legend over the top-right corner of the board area on desktop, or centred
@@ -2181,7 +2734,9 @@ func _update_log() -> void:
 
 
 func _process(delta: float) -> void:
-	if _bot != null and _bot.enabled and not Net.online:
+	if _stock_selfplay and not Net.online:
+		_stock_tick_selfplay()
+	if _bot != null and _bot.enabled and not Net.online and not _stock_selfplay and not _suppress_bot:
 		if _bot.has_turn(mt):
 			if not _bot.is_scheduled():
 				_bot.schedule(mt)
